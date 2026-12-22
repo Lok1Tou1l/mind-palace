@@ -1,0 +1,6 @@
+{
+  "name": "Writer's Mind Palace",
+  "description": "A minimalist writing workspace for organizing book ideas, world building, character profiles, plot outlines, scenes, visual references, and exporting complete book notes to PDF or Markdown.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

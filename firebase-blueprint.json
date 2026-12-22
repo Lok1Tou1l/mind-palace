@@ -1,0 +1,379 @@
+{
+  "entities": {
+    "Book": {
+      "title": "Book",
+      "description": "A book project containing world building, characters, plot outline, scenes, and references.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Concept", "Outlining", "Drafting", "Revising", "Complete"]
+        },
+        "logline": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "themes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "targetWords": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "subtitle", "genre", "status", "logline", "themes", "coverUrl", "targetWords", "createdAt", "updatedAt"]
+    },
+    "WorldEntry": {
+      "title": "WorldEntry",
+      "description": "A world building article covering locations, history, lore, factions, magic, tech, or culture.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Locations", "History & Lore", "Magic & Tech", "Factions", "Culture", "Other"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 30000
+        },
+        "imageUrls": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "title", "category", "summary", "details", "notes", "imageUrls", "createdAt", "updatedAt"]
+    },
+    "Character": {
+      "title": "Character",
+      "description": "A character profile belonging to a book.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Protagonist", "Antagonist", "Supporting", "Minor"]
+        },
+        "ageOrigin": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "archetype": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "flaw": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "appearance": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "backstory": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "relationships": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "portraitUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "imageUrls": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "name", "role", "ageOrigin", "archetype", "goal", "flaw", "appearance", "backstory", "relationships", "portraitUrl", "imageUrls", "createdAt", "updatedAt"]
+    },
+    "PlotBeat": {
+      "title": "PlotBeat",
+      "description": "An ordered plot beat or structural act entry inside a book's outline.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "act": {
+          "type": "string",
+          "enum": ["Act I", "Act II", "Act III", "Epilogue", "Subplot"]
+        },
+        "beatType": {
+          "type": "string",
+          "enum": ["Setup", "Inciting Incident", "Rising Action", "Midpoint", "Crisis", "Climax", "Resolution", "Subplot"]
+        },
+        "order": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Idea", "Outline", "Drafting", "Revised"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "imageUrls": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "act", "beatType", "order", "title", "status", "summary", "notes", "imageUrls", "createdAt", "updatedAt"]
+    },
+    "Scene": {
+      "title": "Scene",
+      "description": "An ordered scene note and draft entry inside a book.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "chapter": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "povCharacterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "povName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "setting": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Idea", "Outlined", "Drafted", "Revised"]
+        },
+        "synopsis": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "wordCount": {
+          "type": "number"
+        },
+        "imageUrls": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "order", "chapter", "title", "povCharacterId", "povName", "setting", "status", "synopsis", "content", "wordCount", "imageUrls", "createdAt", "updatedAt"]
+    },
+    "ReferenceItem": {
+      "title": "ReferenceItem",
+      "description": "A research link, visual reference, quote, book citation, or note attached to a book or section item.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "refType": {
+          "type": "string",
+          "enum": ["Link", "Image", "Quote", "Book", "Note"]
+        },
+        "targetSection": {
+          "type": "string",
+          "enum": ["General", "World", "Characters", "Plot", "Scenes"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "title", "refType", "targetSection", "targetId", "url", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Top-level book projects owned by a signed-in user."
+    },
+    "/books/{bookId}/world/{entryId}": {
+      "schema": { "$ref": "#/entities/WorldEntry" },
+      "description": "World building entries belonging to a book."
+    },
+    "/books/{bookId}/characters/{characterId}": {
+      "schema": { "$ref": "#/entities/Character" },
+      "description": "Character profiles belonging to a book."
+    },
+    "/books/{bookId}/plot/{beatId}": {
+      "schema": { "$ref": "#/entities/PlotBeat" },
+      "description": "Ordered plot beats belonging to a book."
+    },
+    "/books/{bookId}/scenes/{sceneId}": {
+      "schema": { "$ref": "#/entities/Scene" },
+      "description": "Ordered scenes and drafts belonging to a book."
+    },
+    "/books/{bookId}/references/{refId}": {
+      "schema": { "$ref": "#/entities/ReferenceItem" },
+      "description": "References, links, quotes, citations, and visual mood notes belonging to a book."
+    }
+  }
+}
