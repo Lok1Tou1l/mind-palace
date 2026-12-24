@@ -1,0 +1,235 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="Animated arch, book, and quill intro logo">
+  <style>
+    .book,
+    .quill,
+    .star-inner,
+    .star-top {
+      transform-box: view-box;
+    }
+
+    /* 1. Book entrance */
+    .book {
+      transform-origin: 100px 146px;
+      opacity: 0;
+      animation: book-in 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.05s forwards;
+    }
+
+    /* 2. Arches line-draw entrance */
+    .arch-outer,
+    .arch-middle,
+    .arch-inner {
+      stroke-dasharray: 102;
+      stroke-dashoffset: 102;
+      opacity: 0;
+    }
+
+    .arch-outer {
+      animation: arch-draw 0.85s cubic-bezier(0.4, 0, 0.2, 1) 0.25s forwards;
+    }
+
+    .arch-middle {
+      animation: arch-draw 0.8s cubic-bezier(0.4, 0, 0.2, 1) 0.4s forwards;
+    }
+
+    .arch-inner {
+      animation: arch-draw 0.75s cubic-bezier(0.4, 0, 0.2, 1) 0.55s forwards;
+    }
+
+    .arch-cap {
+      opacity: 0;
+      animation: fade-in 0.25s ease-out 0.25s forwards;
+    }
+
+    /* 3. Quill sweep-in + subtle idle sway */
+    .quill {
+      transform-origin: 120px 134px;
+      opacity: 0;
+      animation:
+        quill-in 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.75s forwards,
+        quill-sway 4s ease-in-out 1.6s infinite;
+    }
+
+    /* 4. Stars pop-in + gentle idle twinkle */
+    .star-inner {
+      transform-origin: 100px 82px;
+      opacity: 0;
+      animation:
+        star-pop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 1.05s forwards,
+        twinkle 3.2s ease-in-out 1.7s infinite;
+    }
+
+    .star-top {
+      transform-origin: 100px 25px;
+      opacity: 0;
+      animation:
+        star-pop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 1.2s forwards,
+        twinkle 3.2s ease-in-out 3.3s infinite;
+    }
+
+    @keyframes book-in {
+      0% {
+        opacity: 0;
+        transform: translateY(10px) scale(0.86, 0.75);
+      }
+      100% {
+        opacity: 1;
+        transform: translateY(0) scale(1, 1);
+      }
+    }
+
+    @keyframes arch-draw {
+      0% {
+        opacity: 0;
+        stroke-dashoffset: 102;
+      }
+      5% {
+        opacity: 1;
+      }
+      100% {
+        opacity: 1;
+        stroke-dashoffset: 0;
+      }
+    }
+
+    @keyframes fade-in {
+      to {
+        opacity: 1;
+      }
+    }
+
+    @keyframes quill-in {
+      0% {
+        opacity: 0;
+        transform: translate(16px, -22px) rotate(14deg);
+      }
+      100% {
+        opacity: 1;
+        transform: translate(0, 0) rotate(0deg);
+      }
+    }
+
+    @keyframes quill-sway {
+      0%, 100% {
+        transform: rotate(0deg);
+      }
+      35% {
+        transform: rotate(-2.5deg);
+      }
+      70% {
+        transform: rotate(1.5deg);
+      }
+    }
+
+    @keyframes star-pop {
+      0% {
+        opacity: 0;
+        transform: scale(0) rotate(-35deg);
+      }
+      100% {
+        opacity: 1;
+        transform: scale(1) rotate(0deg);
+      }
+    }
+
+    @keyframes twinkle {
+      0%, 100% {
+        transform: scale(1) rotate(0deg);
+        opacity: 1;
+      }
+      50% {
+        transform: scale(1.1) rotate(6deg);
+        opacity: 0.82;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .book,
+      .arch-outer,
+      .arch-middle,
+      .arch-inner,
+      .arch-cap,
+      .quill,
+      .star-inner,
+      .star-top {
+        animation: none;
+        opacity: 1;
+        stroke-dashoffset: 0;
+        transform: none;
+      }
+    }
+  </style>
+
+  <!-- Top Star -->
+  <path
+    class="star-top"
+    fill="#F1D69E"
+    d="M 100 13 Q 102 23 112 25 Q 102 27 100 37 Q 98 27 88 25 Q 98 23 100 13 Z"
+  />
+
+  <!-- Concentric Arches -->
+  <g fill="none" stroke="#8257E5" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    <path
+      class="arch-outer"
+      pathLength="100"
+      d="M 56 115 L 56 84 C 56 62, 74 48, 100 38 C 126 48, 144 62, 144 84 L 144 118"
+    />
+    <path
+      class="arch-middle"
+      pathLength="100"
+      d="M 65 115 L 65 85 C 65 67, 80 55, 100 47 C 120 55, 135 67, 135 85 L 135 120"
+    />
+    <!-- Bottom-left connector -->
+    <path class="arch-cap" d="M 56 115 L 65 115" />
+    <path
+      class="arch-inner"
+      pathLength="100"
+      d="M 74 116 L 74 86 C 74 72, 86 62, 100 56 C 114 62, 126 72, 126 86 L 126 122"
+    />
+  </g>
+
+  <!-- Inner Star -->
+  <path
+    class="star-inner"
+    fill="#F1D69E"
+    d="M 100 72 Q 101.5 80.5 110 82 Q 101.5 83.5 100 92 Q 98.5 83.5 90 82 Q 98.5 80.5 100 72 Z"
+  />
+
+  <!-- Book -->
+  <g class="book">
+    <path
+      fill="#F0E1C4"
+      d="M 33 126 Q 66 114 100 139 Q 134 114 167 126 L 167 132 Q 134 125 100 148 Q 66 125 33 132 Z"
+    />
+    <path
+      fill="#8257E5"
+      d="M 32 128 Q 66 122 100 147 L 100 156 Q 66 135 32 139 Z
+         M 168 128 Q 134 122 100 147 L 100 156 Q 134 135 168 139 Z"
+    />
+    <g fill="none" stroke="#F0E1C4" stroke-width="1.5" stroke-linecap="round">
+      <path d="M 36 133 Q 66 128 97 151" />
+      <path d="M 164 133 Q 134 128 103 151" />
+      <path d="M 100 147 L 100 157" />
+    </g>
+  </g>
+
+  <!-- Quill Feather -->
+  <g class="quill">
+    <path
+      fill="#F0E1C4"
+      d="M 120 134
+         Q 135 95 166 63
+         Q 169 72 157 86
+         L 171 77
+         Q 166 91 151 104
+         L 164 98
+         Q 155 121 120 134 Z"
+    />
+    <path
+      fill="none"
+      stroke="#8257E5"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      d="M 120 134 Q 140 97 166 63"
+    />
+  </g>
+</svg>

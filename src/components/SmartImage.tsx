@@ -52,17 +52,17 @@ export function SmartImage({
     return (
       <div
         onClick={onClick}
-        className={`flex flex-col items-center justify-center bg-[#F1EFEA] text-[#64625D] p-4 text-center select-none ${
+        className={`flex flex-col items-center justify-center bg-[var(--bg-elevated)] text-[var(--text-secondary)] p-5 text-center select-none ${
           onClick ? 'cursor-pointer' : ''
         } ${className}`}
         role="img"
         aria-label={alt}
       >
-        <span className="font-serif text-lg text-[#181715]/80 line-clamp-2">
+        <span className="font-serif text-xl text-[var(--text-primary)] line-clamp-2">
           {fallbackTitle || alt}
         </span>
         {fallbackSubtitle && (
-          <span className="text-xs text-[#8C8982] mt-1 line-clamp-1">{fallbackSubtitle}</span>
+          <span className="text-xs text-[var(--text-muted)] mt-1 line-clamp-1">{fallbackSubtitle}</span>
         )}
       </div>
     );

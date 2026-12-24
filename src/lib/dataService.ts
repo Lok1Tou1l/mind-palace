@@ -1,18 +1,4 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
-import {
   deleteOfflineBundle,
   loadAllLocalBundles,
   loadOfflineBooks,
@@ -30,6 +16,7 @@ import {
   countWords,
   LIMITS,
   makeId,
+  nowTimestamp,
   type PlotAct,
   type PlotBeat,
   type PlotBeatType,
@@ -39,24 +26,17 @@ import {
   type ReferenceType,
   type Scene,
   type SceneStatus,
+  timestampToMs,
   type WorldCategory,
   type WorldEntry,
 } from '../types/models';
 
-export const OFFLINE_UID = 'local_offline_user';
+export const LOCAL_UID = 'local_offline_user';
 
 const SAMPLE_COVER = '/src/assets/images/cover_glass_archipelago_1797950793176.jpg';
 const SAMPLE_WORLD_IMG = '/src/assets/images/world_basalt_citadel_1797950794145.jpg';
 const SAMPLE_CHAR_MAREN = '/src/assets/images/char_maren_portrait_1797950795464.jpg';
 const SAMPLE_CHAR_SOREN = '/src/assets/images/char_soren_portrait_1797950795413.jpg';
-
-function isLocalOnly(uid: string): boolean {
-  return uid === OFFLINE_UID;
-}
-
-function isBrowserOffline(): boolean {
-  return typeof navigator !== 'undefined' && !navigator.onLine;
-}
 
 function sanitizeImages(urls: string[]): string[] {
   return urls
@@ -65,83 +45,81 @@ function sanitizeImages(urls: string[]): string[] {
     .slice(0, LIMITS.maxImages);
 }
 
-/**
- * Runs a Firestore mutation without stalling the UI when the browser is offline.
- * Firestore's persistentLocalCache queues the write locally and syncs it automatically
- * upon reconnection.
- */
-async function runWrite(promise: Promise<void>, op: OperationType, path: string): Promise<void> {
-  if (isBrowserOffline()) {
-    promise.catch((err) => {
-      console.warn(`Queued offline write failed for ${path}:`, err);
-    });
-    return;
-  }
-  try {
-    await promise;
-  } catch (error) {
-    handleFirestoreError(error, op, path);
-  }
+function sortBooks(items: Book[]): Book[] {
+  return [...items].sort((a, b) => timestampToMs(b.updatedAt) - timestampToMs(a.updatedAt));
 }
 
-function sortBooks(items: Book[]): Book[] {
-  return [...items].sort((a, b) => {
-    const getMs = (ts?: unknown) => {
-      if (!ts) return 0;
-      if (typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
-        return (ts as { toMillis: () => number }).toMillis();
+async function upsertBookInList(book: Book): Promise<void> {
+  const existing = await loadOfflineBooks(LOCAL_UID);
+  const idx = existing.findIndex((b) => b.id === book.id);
+  const next = idx >= 0 ? existing.map((b, i) => (i === idx ? book : b)) : [book, ...existing];
+  await saveOfflineBooks(LOCAL_UID, sortBooks(next));
+}
+
+/**
+ * One-time safety migration: folds any books previously cached under a legacy
+ * Firestore user ID in IndexedDB into the local-first shelf so no work is lost.
+ */
+export async function migrateLegacyCachedBooks(legacyUid: string): Promise<number> {
+  if (!legacyUid || legacyUid === LOCAL_UID) return 0;
+  const legacyBooks = await loadOfflineBooks(legacyUid);
+  if (legacyBooks.length === 0) return 0;
+
+  const currentBooks = await loadOfflineBooks(LOCAL_UID);
+  const existingIds = new Set(currentBooks.map((b) => b.id));
+  const legacyBundles = await loadAllLocalBundles(legacyUid);
+
+  const mergedBooks = [...currentBooks];
+  let migrated = 0;
+
+  for (const lb of legacyBooks) {
+    if (!existingIds.has(lb.id)) {
+      const normalized: Book = { ...lb, ownerId: LOCAL_UID };
+      mergedBooks.push(normalized);
+      const bundle = legacyBundles.find((b) => b.book.id === lb.id);
+      if (bundle) {
+        await saveOfflineBundle(LOCAL_UID, { ...bundle, book: normalized });
       }
-      if (typeof (ts as { _ms?: number })._ms === 'number') return (ts as { _ms: number })._ms;
-      return 0;
-    };
-    return getMs(b.updatedAt) - getMs(a.updatedAt);
-  });
+      migrated++;
+    }
+    await deleteOfflineBundle(legacyUid, lb.id);
+  }
+
+  await saveOfflineBooks(LOCAL_UID, sortBooks(mergedBooks));
+  await saveOfflineBooks(legacyUid, []);
+  return migrated;
 }
 
 // --- Books ---
-export async function listBooks(uid: string): Promise<Book[]> {
-  if (isLocalOnly(uid)) {
-    return sortBooks(await loadOfflineBooks(uid));
-  }
-
-  const cached = await loadOfflineBooks(uid);
-  if (isBrowserOffline() && cached.length > 0) {
-    return sortBooks(cached);
-  }
-
-  const path = 'books';
-  try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(100));
-    const snap = await getDocs(q);
-    const items = sortBooks(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Book, 'id'>) })));
-    await saveOfflineBooks(uid, items);
-    return items;
-  } catch (error) {
-    if (cached.length > 0 || isBrowserOffline()) {
-      return sortBooks(cached);
-    }
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+export async function listBooks(): Promise<Book[]> {
+  return sortBooks(await loadOfflineBooks(LOCAL_UID));
 }
 
-export async function createBook(
-  uid: string,
-  input: {
-    title: string;
-    subtitle?: string;
-    genre?: string;
-    status?: BookStatus;
-    logline?: string;
-    themes?: string;
-    coverUrl?: string;
-    targetWords?: number;
+export async function listAllBookBundles(): Promise<BookBundle[]> {
+  const books = await listBooks();
+  const bundles: BookBundle[] = [];
+  for (const book of books) {
+    const bundle = await loadBookBundle(book);
+    bundles.push(bundle);
   }
-): Promise<Book> {
+  return bundles;
+}
+
+export async function createBook(input: {
+  title: string;
+  subtitle?: string;
+  genre?: string;
+  status?: BookStatus;
+  logline?: string;
+  themes?: string;
+  coverUrl?: string;
+  targetWords?: number;
+}): Promise<Book> {
   const id = makeId('book');
-  const path = `books/${id}`;
+  const now = nowTimestamp();
   const base: Book = {
     id,
-    ownerId: uid,
+    ownerId: LOCAL_UID,
     title: clampStr(input.title.trim() || 'Untitled Book', LIMITS.bookTitle),
     subtitle: clampStr((input.subtitle ?? '').trim(), LIMITS.bookSubtitle),
     genre: clampStr((input.genre ?? '').trim(), LIMITS.bookGenre),
@@ -150,133 +128,123 @@ export async function createBook(
     themes: clampStr((input.themes ?? '').trim(), LIMITS.bookThemes),
     coverUrl: clampStr((input.coverUrl ?? '').trim(), LIMITS.url),
     targetWords: Math.max(0, Math.min(LIMITS.targetWordsMax, Number(input.targetWords) || 60000)),
+    createdAt: now,
+    updatedAt: now,
   };
 
-  if (!isLocalOnly(uid)) {
-    const payload = {
-      ownerId: uid,
-      title: base.title,
-      subtitle: base.subtitle,
-      genre: base.genre,
-      status: base.status,
-      logline: base.logline,
-      themes: base.themes,
-      coverUrl: base.coverUrl,
-      targetWords: base.targetWords,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await runWrite(setDoc(doc(db, 'books', id), payload), OperationType.CREATE, path);
-  }
-
+  await upsertBookInList(base);
+  await saveOfflineBundle(LOCAL_UID, {
+    book: base,
+    world: [],
+    characters: [],
+    plot: [],
+    scenes: [],
+    references: [],
+  });
   return base;
 }
 
 export async function updateBook(
-  uid: string,
   bookId: string,
-  patch: Partial<Pick<Book, 'title' | 'subtitle' | 'genre' | 'status' | 'logline' | 'themes' | 'coverUrl' | 'targetWords'>>
-): Promise<void> {
-  if (isLocalOnly(uid)) return;
+  patch: Partial<Pick<Book, 'title' | 'subtitle' | 'genre' | 'status' | 'logline' | 'themes' | 'coverUrl' | 'targetWords' | 'archived'>>
+): Promise<Book | null> {
+  const books = await loadOfflineBooks(LOCAL_UID);
+  const current = books.find((b) => b.id === bookId);
+  if (!current) return null;
 
-  const path = `books/${bookId}`;
-  const updateData: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  if (patch.title !== undefined) updateData.title = clampStr(patch.title.trim() || 'Untitled Book', LIMITS.bookTitle);
-  if (patch.subtitle !== undefined) updateData.subtitle = clampStr(patch.subtitle, LIMITS.bookSubtitle);
-  if (patch.genre !== undefined) updateData.genre = clampStr(patch.genre, LIMITS.bookGenre);
-  if (patch.status !== undefined) updateData.status = patch.status;
-  if (patch.logline !== undefined) updateData.logline = clampStr(patch.logline, LIMITS.bookLogline);
-  if (patch.themes !== undefined) updateData.themes = clampStr(patch.themes, LIMITS.bookThemes);
-  if (patch.coverUrl !== undefined) updateData.coverUrl = clampStr(patch.coverUrl.trim(), LIMITS.url);
-  if (patch.targetWords !== undefined) {
-    updateData.targetWords = Math.max(0, Math.min(LIMITS.targetWordsMax, Math.round(Number(patch.targetWords) || 0)));
-  }
-  await runWrite(updateDoc(doc(db, 'books', bookId), updateData), OperationType.UPDATE, path);
-}
-
-export async function deleteBookWithChildren(uid: string, bookId: string): Promise<void> {
-  await deleteOfflineBundle(uid, bookId);
-  if (isLocalOnly(uid)) return;
-
-  const subcollections = ['world', 'characters', 'plot', 'scenes', 'references'] as const;
-  const runDelete = async () => {
-    for (const sub of subcollections) {
-      const q = query(collection(db, 'books', bookId, sub), where('ownerId', '==', uid), limit(100));
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-      }
-    }
-    await deleteDoc(doc(db, 'books', bookId));
+  const updated: Book = {
+    ...current,
+    ...(patch.title !== undefined ? { title: clampStr(patch.title.trim() || 'Untitled Book', LIMITS.bookTitle) } : {}),
+    ...(patch.subtitle !== undefined ? { subtitle: clampStr(patch.subtitle, LIMITS.bookSubtitle) } : {}),
+    ...(patch.genre !== undefined ? { genre: clampStr(patch.genre, LIMITS.bookGenre) } : {}),
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    ...(patch.logline !== undefined ? { logline: clampStr(patch.logline, LIMITS.bookLogline) } : {}),
+    ...(patch.themes !== undefined ? { themes: clampStr(patch.themes, LIMITS.bookThemes) } : {}),
+    ...(patch.coverUrl !== undefined ? { coverUrl: clampStr(patch.coverUrl.trim(), LIMITS.url) } : {}),
+    ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+    ...(patch.targetWords !== undefined
+      ? { targetWords: Math.max(0, Math.min(LIMITS.targetWordsMax, Math.round(Number(patch.targetWords) || 0))) }
+      : {}),
+    updatedAt: nowTimestamp(),
   };
 
-  await runWrite(runDelete(), OperationType.DELETE, `books/${bookId}`);
+  await upsertBookInList(updated);
+  const bundle = await loadOfflineBundle(LOCAL_UID, bookId);
+  if (bundle) {
+    await saveOfflineBundle(LOCAL_UID, { ...bundle, book: updated });
+  }
+  return updated;
 }
 
-// --- Load Full Book Bundle ---
-export async function loadBookBundle(uid: string, book: Book): Promise<BookBundle> {
-  const bookId = book.id;
-  const cached = await loadOfflineBundle(uid, bookId);
+export async function deleteBookWithChildren(bookId: string): Promise<void> {
+  const books = await loadOfflineBooks(LOCAL_UID);
+  await saveOfflineBooks(
+    LOCAL_UID,
+    books.filter((b) => b.id !== bookId)
+  );
+  await deleteOfflineBundle(LOCAL_UID, bookId);
+}
 
-  if (isLocalOnly(uid)) {
-    return (
-      cached ?? {
-        book,
-        world: [],
-        characters: [],
-        plot: [],
-        scenes: [],
-        references: [],
-      }
-    );
+// --- Load / Restore Full Book Bundle ---
+export async function loadBookBundle(book: Book): Promise<BookBundle> {
+  const cached = await loadOfflineBundle(LOCAL_UID, book.id);
+  if (!cached) {
+    return {
+      book,
+      world: [],
+      characters: [],
+      plot: [],
+      scenes: [],
+      references: [],
+    };
   }
+  return {
+    book: cached.book ?? book,
+    world: [...(cached.world ?? [])].sort((a, b) => a.title.localeCompare(b.title)),
+    characters: [...(cached.characters ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+    plot: [...(cached.plot ?? [])].sort((a, b) => a.order - b.order),
+    scenes: [...(cached.scenes ?? [])].sort((a, b) => a.order - b.order),
+    references: [...(cached.references ?? [])].sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt)),
+  };
+}
 
-  if (isBrowserOffline() && cached) {
-    return cached;
-  }
+export async function saveRestoredBookBundle(bundle: BookBundle): Promise<BookBundle> {
+  const now = nowTimestamp();
+  const normalizedBook: Book = {
+    ...bundle.book,
+    ownerId: LOCAL_UID,
+    updatedAt: bundle.book.updatedAt ?? now,
+    createdAt: bundle.book.createdAt ?? now,
+  };
+  const normalized: BookBundle = {
+    book: normalizedBook,
+    world: (bundle.world ?? []).map((w) => ({ ...w, ownerId: LOCAL_UID, bookId: normalizedBook.id })),
+    characters: (bundle.characters ?? []).map((c) => ({ ...c, ownerId: LOCAL_UID, bookId: normalizedBook.id })),
+    plot: (bundle.plot ?? []).map((p) => ({ ...p, ownerId: LOCAL_UID, bookId: normalizedBook.id })),
+    scenes: (bundle.scenes ?? []).map((s) => ({ ...s, ownerId: LOCAL_UID, bookId: normalizedBook.id })),
+    references: (bundle.references ?? []).map((r) => ({ ...r, ownerId: LOCAL_UID, bookId: normalizedBook.id })),
+  };
+  await upsertBookInList(normalizedBook);
+  await saveOfflineBundle(LOCAL_UID, normalized);
+  return normalized;
+}
 
-  try {
-    const [worldSnap, charSnap, plotSnap, sceneSnap, refSnap] = await Promise.all([
-      getDocs(query(collection(db, 'books', bookId, 'world'), where('ownerId', '==', uid), limit(100))),
-      getDocs(query(collection(db, 'books', bookId, 'characters'), where('ownerId', '==', uid), limit(100))),
-      getDocs(query(collection(db, 'books', bookId, 'plot'), where('ownerId', '==', uid), limit(100))),
-      getDocs(query(collection(db, 'books', bookId, 'scenes'), where('ownerId', '==', uid), limit(100))),
-      getDocs(query(collection(db, 'books', bookId, 'references'), where('ownerId', '==', uid), limit(150))),
-    ]);
-
-    const world = worldSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<WorldEntry, 'id'>) }))
-      .sort((a, b) => a.title.localeCompare(b.title));
-    const characters = charSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Character, 'id'>) }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    const plot = plotSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<PlotBeat, 'id'>) }))
-      .sort((a, b) => a.order - b.order);
-    const scenes = sceneSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Scene, 'id'>) }))
-      .sort((a, b) => a.order - b.order);
-    const references = refSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<ReferenceItem, 'id'>) }))
-      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
-
-    const bundle: BookBundle = { book, world, characters, plot, scenes, references };
-    await saveOfflineBundle(uid, bundle);
-    return bundle;
-  } catch (error) {
-    if (cached) return cached;
-    if (isBrowserOffline()) {
-      return { book, world: [], characters: [], plot: [], scenes: [], references: [] };
-    }
-    handleFirestoreError(error, OperationType.LIST, `books/${bookId}`);
-  }
+// --- Internal Bundle Mutator ---
+async function mutateBundle(bookId: string, updater: (bundle: BookBundle) => BookBundle): Promise<BookBundle | null> {
+  const books = await loadOfflineBooks(LOCAL_UID);
+  const book = books.find((b) => b.id === bookId);
+  if (!book) return null;
+  const current = await loadBookBundle(book);
+  const updated = updater(current);
+  const stampedBook: Book = { ...updated.book, updatedAt: nowTimestamp() };
+  const finalBundle: BookBundle = { ...updated, book: stampedBook };
+  await upsertBookInList(stampedBook);
+  await saveOfflineBundle(LOCAL_UID, finalBundle);
+  return finalBundle;
 }
 
 // --- World Building ---
 export async function createWorldEntry(
-  uid: string,
   bookId: string,
   input: {
     title: string;
@@ -287,10 +255,10 @@ export async function createWorldEntry(
     imageUrls?: string[];
   }
 ): Promise<WorldEntry> {
-  const id = makeId('world');
+  const now = nowTimestamp();
   const entry: WorldEntry = {
-    id,
-    ownerId: uid,
+    id: makeId('world'),
+    ownerId: LOCAL_UID,
     bookId,
     title: clampStr(input.title.trim() || 'Untitled Entry', LIMITS.worldTitle),
     category: input.category,
@@ -298,55 +266,45 @@ export async function createWorldEntry(
     details: clampStr(input.details ?? '', LIMITS.worldDetails),
     notes: clampStr(input.notes ?? '', LIMITS.worldNotes),
     imageUrls: sanitizeImages(input.imageUrls ?? []),
+    createdAt: now,
+    updatedAt: now,
   };
-  if (!isLocalOnly(uid)) {
-    const path = `books/${bookId}/world/${id}`;
-    await runWrite(
-      setDoc(doc(db, 'books', bookId, 'world', id), {
-        ownerId: uid,
-        bookId,
-        title: entry.title,
-        category: entry.category,
-        summary: entry.summary,
-        details: entry.details,
-        notes: entry.notes,
-        imageUrls: entry.imageUrls,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-      OperationType.CREATE,
-      path
-    );
-  }
+  await mutateBundle(bookId, (b) => ({ ...b, world: [...b.world, entry] }));
   return entry;
 }
 
 export async function updateWorldEntry(
-  uid: string,
   bookId: string,
   entryId: string,
-  patch: Partial<Pick<WorldEntry, 'title' | 'category' | 'summary' | 'details' | 'notes' | 'imageUrls'>>
+  patch: Partial<Pick<WorldEntry, 'title' | 'category' | 'summary' | 'details' | 'notes' | 'imageUrls' | 'tags' | 'relatedEntryIds'>>
 ): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  const path = `books/${bookId}/world/${entryId}`;
-  const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  if (patch.title !== undefined) data.title = clampStr(patch.title.trim() || 'Untitled Entry', LIMITS.worldTitle);
-  if (patch.category !== undefined) data.category = patch.category;
-  if (patch.summary !== undefined) data.summary = clampStr(patch.summary, LIMITS.worldSummary);
-  if (patch.details !== undefined) data.details = clampStr(patch.details, LIMITS.worldDetails);
-  if (patch.notes !== undefined) data.notes = clampStr(patch.notes, LIMITS.worldNotes);
-  if (patch.imageUrls !== undefined) data.imageUrls = sanitizeImages(patch.imageUrls);
-  await runWrite(updateDoc(doc(db, 'books', bookId, 'world', entryId), data), OperationType.UPDATE, path);
+  await mutateBundle(bookId, (b) => ({
+    ...b,
+    world: b.world.map((w) =>
+      w.id !== entryId
+        ? w
+        : {
+            ...w,
+            ...(patch.title !== undefined ? { title: clampStr(patch.title.trim() || 'Untitled Entry', LIMITS.worldTitle) } : {}),
+            ...(patch.category !== undefined ? { category: patch.category } : {}),
+            ...(patch.summary !== undefined ? { summary: clampStr(patch.summary, LIMITS.worldSummary) } : {}),
+            ...(patch.details !== undefined ? { details: clampStr(patch.details, LIMITS.worldDetails) } : {}),
+            ...(patch.notes !== undefined ? { notes: clampStr(patch.notes, LIMITS.worldNotes) } : {}),
+            ...(patch.imageUrls !== undefined ? { imageUrls: sanitizeImages(patch.imageUrls) } : {}),
+            ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+            ...(patch.relatedEntryIds !== undefined ? { relatedEntryIds: patch.relatedEntryIds } : {}),
+            updatedAt: nowTimestamp(),
+          }
+    ),
+  }));
 }
 
-export async function deleteWorldEntry(uid: string, bookId: string, entryId: string): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  await runWrite(deleteDoc(doc(db, 'books', bookId, 'world', entryId)), OperationType.DELETE, `books/${bookId}/world/${entryId}`);
+export async function deleteWorldEntry(bookId: string, entryId: string): Promise<void> {
+  await mutateBundle(bookId, (b) => ({ ...b, world: b.world.filter((w) => w.id !== entryId) }));
 }
 
 // --- Characters ---
 export async function createCharacter(
-  uid: string,
   bookId: string,
   input: {
     name: string;
@@ -362,10 +320,10 @@ export async function createCharacter(
     imageUrls?: string[];
   }
 ): Promise<Character> {
-  const id = makeId('char');
+  const now = nowTimestamp();
   const char: Character = {
-    id,
-    ownerId: uid,
+    id: makeId('char'),
+    ownerId: LOCAL_UID,
     bookId,
     name: clampStr(input.name.trim() || 'Untitled Character', LIMITS.charName),
     role: input.role,
@@ -378,70 +336,48 @@ export async function createCharacter(
     relationships: clampStr(input.relationships ?? '', LIMITS.charRelationships),
     portraitUrl: clampStr((input.portraitUrl ?? '').trim(), LIMITS.url),
     imageUrls: sanitizeImages(input.imageUrls ?? []),
+    createdAt: now,
+    updatedAt: now,
   };
-  if (!isLocalOnly(uid)) {
-    const path = `books/${bookId}/characters/${id}`;
-    await runWrite(
-      setDoc(doc(db, 'books', bookId, 'characters', id), {
-        ownerId: uid,
-        bookId,
-        name: char.name,
-        role: char.role,
-        ageOrigin: char.ageOrigin,
-        archetype: char.archetype,
-        goal: char.goal,
-        flaw: char.flaw,
-        appearance: char.appearance,
-        backstory: char.backstory,
-        relationships: char.relationships,
-        portraitUrl: char.portraitUrl,
-        imageUrls: char.imageUrls,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-      OperationType.CREATE,
-      path
-    );
-  }
+  await mutateBundle(bookId, (b) => ({ ...b, characters: [...b.characters, char] }));
   return char;
 }
 
 export async function updateCharacter(
-  uid: string,
   bookId: string,
   characterId: string,
-  patch: Partial<
-    Pick<
-      Character,
-      'name' | 'role' | 'ageOrigin' | 'archetype' | 'goal' | 'flaw' | 'appearance' | 'backstory' | 'relationships' | 'portraitUrl' | 'imageUrls'
-    >
-  >
+  patch: Partial<Omit<Character, 'id' | 'ownerId' | 'bookId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  const path = `books/${bookId}/characters/${characterId}`;
-  const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  if (patch.name !== undefined) data.name = clampStr(patch.name.trim() || 'Untitled Character', LIMITS.charName);
-  if (patch.role !== undefined) data.role = patch.role;
-  if (patch.ageOrigin !== undefined) data.ageOrigin = clampStr(patch.ageOrigin, LIMITS.charAgeOrigin);
-  if (patch.archetype !== undefined) data.archetype = clampStr(patch.archetype, LIMITS.charArchetype);
-  if (patch.goal !== undefined) data.goal = clampStr(patch.goal, LIMITS.charGoal);
-  if (patch.flaw !== undefined) data.flaw = clampStr(patch.flaw, LIMITS.charFlaw);
-  if (patch.appearance !== undefined) data.appearance = clampStr(patch.appearance, LIMITS.charAppearance);
-  if (patch.backstory !== undefined) data.backstory = clampStr(patch.backstory, LIMITS.charBackstory);
-  if (patch.relationships !== undefined) data.relationships = clampStr(patch.relationships, LIMITS.charRelationships);
-  if (patch.portraitUrl !== undefined) data.portraitUrl = clampStr(patch.portraitUrl.trim(), LIMITS.url);
-  if (patch.imageUrls !== undefined) data.imageUrls = sanitizeImages(patch.imageUrls);
-  await runWrite(updateDoc(doc(db, 'books', bookId, 'characters', characterId), data), OperationType.UPDATE, path);
+  await mutateBundle(bookId, (b) => ({
+    ...b,
+    characters: b.characters.map((c) =>
+      c.id !== characterId
+        ? c
+        : {
+            ...c,
+            ...patch,
+            ...(patch.name !== undefined ? { name: clampStr(patch.name.trim() || 'Untitled Character', LIMITS.charName) } : {}),
+            ...(patch.ageOrigin !== undefined ? { ageOrigin: clampStr(patch.ageOrigin, LIMITS.charAgeOrigin) } : {}),
+            ...(patch.archetype !== undefined ? { archetype: clampStr(patch.archetype, LIMITS.charArchetype) } : {}),
+            ...(patch.goal !== undefined ? { goal: clampStr(patch.goal, LIMITS.charGoal) } : {}),
+            ...(patch.flaw !== undefined ? { flaw: clampStr(patch.flaw, LIMITS.charFlaw) } : {}),
+            ...(patch.appearance !== undefined ? { appearance: clampStr(patch.appearance, LIMITS.charAppearance) } : {}),
+            ...(patch.backstory !== undefined ? { backstory: clampStr(patch.backstory, LIMITS.charBackstory) } : {}),
+            ...(patch.relationships !== undefined ? { relationships: clampStr(patch.relationships, LIMITS.charRelationships) } : {}),
+            ...(patch.portraitUrl !== undefined ? { portraitUrl: clampStr(patch.portraitUrl.trim(), LIMITS.url) } : {}),
+            ...(patch.imageUrls !== undefined ? { imageUrls: sanitizeImages(patch.imageUrls) } : {}),
+            updatedAt: nowTimestamp(),
+          }
+    ),
+  }));
 }
 
-export async function deleteCharacter(uid: string, bookId: string, characterId: string): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  await runWrite(deleteDoc(doc(db, 'books', bookId, 'characters', characterId)), OperationType.DELETE, `books/${bookId}/characters/${characterId}`);
+export async function deleteCharacter(bookId: string, characterId: string): Promise<void> {
+  await mutateBundle(bookId, (b) => ({ ...b, characters: b.characters.filter((c) => c.id !== characterId) }));
 }
 
 // --- Plot Beats ---
 export async function createPlotBeat(
-  uid: string,
   bookId: string,
   input: {
     act: PlotAct;
@@ -454,10 +390,10 @@ export async function createPlotBeat(
     imageUrls?: string[];
   }
 ): Promise<PlotBeat> {
-  const id = makeId('plot');
+  const now = nowTimestamp();
   const beat: PlotBeat = {
-    id,
-    ownerId: uid,
+    id: makeId('plot'),
+    ownerId: LOCAL_UID,
     bookId,
     act: input.act,
     beatType: input.beatType,
@@ -467,59 +403,53 @@ export async function createPlotBeat(
     summary: clampStr(input.summary ?? '', LIMITS.plotSummary),
     notes: clampStr(input.notes ?? '', LIMITS.plotNotes),
     imageUrls: sanitizeImages(input.imageUrls ?? []),
+    createdAt: now,
+    updatedAt: now,
   };
-  if (!isLocalOnly(uid)) {
-    const path = `books/${bookId}/plot/${id}`;
-    await runWrite(
-      setDoc(doc(db, 'books', bookId, 'plot', id), {
-        ownerId: uid,
-        bookId,
-        act: beat.act,
-        beatType: beat.beatType,
-        order: beat.order,
-        title: beat.title,
-        status: beat.status,
-        summary: beat.summary,
-        notes: beat.notes,
-        imageUrls: beat.imageUrls,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-      OperationType.CREATE,
-      path
-    );
-  }
+  await mutateBundle(bookId, (b) => ({ ...b, plot: [...b.plot, beat] }));
   return beat;
 }
 
 export async function updatePlotBeat(
-  uid: string,
   bookId: string,
   beatId: string,
-  patch: Partial<Pick<PlotBeat, 'act' | 'beatType' | 'order' | 'title' | 'status' | 'summary' | 'notes' | 'imageUrls'>>
+  patch: Partial<Omit<PlotBeat, 'id' | 'ownerId' | 'bookId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  const path = `books/${bookId}/plot/${beatId}`;
-  const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  if (patch.act !== undefined) data.act = patch.act;
-  if (patch.beatType !== undefined) data.beatType = patch.beatType;
-  if (patch.order !== undefined) data.order = Math.max(0, Math.min(10000, Math.round(patch.order)));
-  if (patch.title !== undefined) data.title = clampStr(patch.title.trim() || 'Untitled Beat', LIMITS.plotTitle);
-  if (patch.status !== undefined) data.status = patch.status;
-  if (patch.summary !== undefined) data.summary = clampStr(patch.summary, LIMITS.plotSummary);
-  if (patch.notes !== undefined) data.notes = clampStr(patch.notes, LIMITS.plotNotes);
-  if (patch.imageUrls !== undefined) data.imageUrls = sanitizeImages(patch.imageUrls);
-  await runWrite(updateDoc(doc(db, 'books', bookId, 'plot', beatId), data), OperationType.UPDATE, path);
+  await mutateBundle(bookId, (b) => ({
+    ...b,
+    plot: b.plot.map((p) =>
+      p.id !== beatId
+        ? p
+        : {
+            ...p,
+            ...patch,
+            ...(patch.order !== undefined ? { order: Math.max(0, Math.min(10000, Math.round(patch.order))) } : {}),
+            ...(patch.title !== undefined ? { title: clampStr(patch.title.trim() || 'Untitled Beat', LIMITS.plotTitle) } : {}),
+            ...(patch.summary !== undefined ? { summary: clampStr(patch.summary, LIMITS.plotSummary) } : {}),
+            ...(patch.notes !== undefined ? { notes: clampStr(patch.notes, LIMITS.plotNotes) } : {}),
+            ...(patch.imageUrls !== undefined ? { imageUrls: sanitizeImages(patch.imageUrls) } : {}),
+            updatedAt: nowTimestamp(),
+          }
+    ),
+  }));
 }
 
-export async function deletePlotBeat(uid: string, bookId: string, beatId: string): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  await runWrite(deleteDoc(doc(db, 'books', bookId, 'plot', beatId)), OperationType.DELETE, `books/${bookId}/plot/${beatId}`);
+export async function reorderPlotBeats(bookId: string, orderedIds: string[]): Promise<void> {
+  const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+  await mutateBundle(bookId, (b) => ({
+    ...b,
+    plot: [...b.plot]
+      .map((p) => (rank.has(p.id) ? { ...p, order: rank.get(p.id)!, updatedAt: nowTimestamp() } : p))
+      .sort((a, bBeat) => a.order - bBeat.order),
+  }));
+}
+
+export async function deletePlotBeat(bookId: string, beatId: string): Promise<void> {
+  await mutateBundle(bookId, (b) => ({ ...b, plot: b.plot.filter((p) => p.id !== beatId) }));
 }
 
 // --- Scenes ---
 export async function createScene(
-  uid: string,
   bookId: string,
   input: {
     order: number;
@@ -534,11 +464,11 @@ export async function createScene(
     imageUrls?: string[];
   }
 ): Promise<Scene> {
-  const id = makeId('scene');
+  const now = nowTimestamp();
   const content = clampStr(input.content ?? '', LIMITS.sceneContent);
   const scene: Scene = {
-    id,
-    ownerId: uid,
+    id: makeId('scene'),
+    ownerId: LOCAL_UID,
     bookId,
     order: Math.max(0, Math.min(10000, Math.round(input.order))),
     chapter: clampStr(input.chapter ?? 'Chapter 1', LIMITS.sceneChapter),
@@ -551,36 +481,14 @@ export async function createScene(
     content,
     wordCount: Math.min(LIMITS.sceneWordCountMax, countWords(content)),
     imageUrls: sanitizeImages(input.imageUrls ?? []),
+    createdAt: now,
+    updatedAt: now,
   };
-  if (!isLocalOnly(uid)) {
-    const path = `books/${bookId}/scenes/${id}`;
-    await runWrite(
-      setDoc(doc(db, 'books', bookId, 'scenes', id), {
-        ownerId: uid,
-        bookId,
-        order: scene.order,
-        chapter: scene.chapter,
-        title: scene.title,
-        povCharacterId: scene.povCharacterId,
-        povName: scene.povName,
-        setting: scene.setting,
-        status: scene.status,
-        synopsis: scene.synopsis,
-        content: scene.content,
-        wordCount: scene.wordCount,
-        imageUrls: scene.imageUrls,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-      OperationType.CREATE,
-      path
-    );
-  }
+  await mutateBundle(bookId, (b) => ({ ...b, scenes: [...b.scenes, scene] }));
   return scene;
 }
 
 export async function updateScene(
-  uid: string,
   bookId: string,
   sceneId: string,
   patch: Partial<
@@ -590,36 +498,42 @@ export async function updateScene(
     >
   >
 ): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  const path = `books/${bookId}/scenes/${sceneId}`;
-  const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  if (patch.order !== undefined) data.order = Math.max(0, Math.min(10000, Math.round(patch.order)));
-  if (patch.chapter !== undefined) data.chapter = clampStr(patch.chapter, LIMITS.sceneChapter);
-  if (patch.title !== undefined) data.title = clampStr(patch.title.trim() || 'Untitled Scene', LIMITS.sceneTitle);
-  if (patch.povCharacterId !== undefined) data.povCharacterId = clampStr(patch.povCharacterId, LIMITS.idMax);
-  if (patch.povName !== undefined) data.povName = clampStr(patch.povName, LIMITS.scenePovName);
-  if (patch.setting !== undefined) data.setting = clampStr(patch.setting, LIMITS.sceneSetting);
-  if (patch.status !== undefined) data.status = patch.status;
-  if (patch.synopsis !== undefined) data.synopsis = clampStr(patch.synopsis, LIMITS.sceneSynopsis);
-  if (patch.content !== undefined) {
-    const clamped = clampStr(patch.content, LIMITS.sceneContent);
-    data.content = clamped;
-    data.wordCount = Math.min(LIMITS.sceneWordCountMax, countWords(clamped));
-  } else if (patch.wordCount !== undefined) {
-    data.wordCount = Math.max(0, Math.min(LIMITS.sceneWordCountMax, Math.round(patch.wordCount)));
-  }
-  if (patch.imageUrls !== undefined) data.imageUrls = sanitizeImages(patch.imageUrls);
-  await runWrite(updateDoc(doc(db, 'books', bookId, 'scenes', sceneId), data), OperationType.UPDATE, path);
+  await mutateBundle(bookId, (b) => ({
+    ...b,
+    scenes: b.scenes.map((s) => {
+      if (s.id !== sceneId) return s;
+      const content = patch.content !== undefined ? clampStr(patch.content, LIMITS.sceneContent) : s.content;
+      const wordCount =
+        patch.content !== undefined
+          ? Math.min(LIMITS.sceneWordCountMax, countWords(content))
+          : patch.wordCount !== undefined
+          ? Math.max(0, Math.min(LIMITS.sceneWordCountMax, Math.round(patch.wordCount)))
+          : s.wordCount;
+      return {
+        ...s,
+        ...(patch.order !== undefined ? { order: Math.max(0, Math.min(10000, Math.round(patch.order))) } : {}),
+        ...(patch.chapter !== undefined ? { chapter: clampStr(patch.chapter, LIMITS.sceneChapter) } : {}),
+        ...(patch.title !== undefined ? { title: clampStr(patch.title.trim() || 'Untitled Scene', LIMITS.sceneTitle) } : {}),
+        ...(patch.povCharacterId !== undefined ? { povCharacterId: clampStr(patch.povCharacterId, LIMITS.idMax) } : {}),
+        ...(patch.povName !== undefined ? { povName: clampStr(patch.povName, LIMITS.scenePovName) } : {}),
+        ...(patch.setting !== undefined ? { setting: clampStr(patch.setting, LIMITS.sceneSetting) } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.synopsis !== undefined ? { synopsis: clampStr(patch.synopsis, LIMITS.sceneSynopsis) } : {}),
+        content,
+        wordCount,
+        ...(patch.imageUrls !== undefined ? { imageUrls: sanitizeImages(patch.imageUrls) } : {}),
+        updatedAt: nowTimestamp(),
+      };
+    }),
+  }));
 }
 
-export async function deleteScene(uid: string, bookId: string, sceneId: string): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  await runWrite(deleteDoc(doc(db, 'books', bookId, 'scenes', sceneId)), OperationType.DELETE, `books/${bookId}/scenes/${sceneId}`);
+export async function deleteScene(bookId: string, sceneId: string): Promise<void> {
+  await mutateBundle(bookId, (b) => ({ ...b, scenes: b.scenes.filter((s) => s.id !== sceneId) }));
 }
 
 // --- References ---
 export async function createReference(
-  uid: string,
   bookId: string,
   input: {
     title: string;
@@ -630,10 +544,10 @@ export async function createReference(
     notes?: string;
   }
 ): Promise<ReferenceItem> {
-  const id = makeId('ref');
+  const now = nowTimestamp();
   const refItem: ReferenceItem = {
-    id,
-    ownerId: uid,
+    id: makeId('ref'),
+    ownerId: LOCAL_UID,
     bookId,
     title: clampStr(input.title.trim() || 'Untitled Reference', LIMITS.refTitle),
     refType: input.refType,
@@ -641,37 +555,20 @@ export async function createReference(
     targetId: clampStr(input.targetId ?? '', LIMITS.idMax),
     url: clampStr((input.url ?? '').trim(), LIMITS.refUrl),
     notes: clampStr(input.notes ?? '', LIMITS.refNotes),
+    createdAt: now,
+    updatedAt: now,
   };
-  if (!isLocalOnly(uid)) {
-    const path = `books/${bookId}/references/${id}`;
-    await runWrite(
-      setDoc(doc(db, 'books', bookId, 'references', id), {
-        ownerId: uid,
-        bookId,
-        title: refItem.title,
-        refType: refItem.refType,
-        targetSection: refItem.targetSection,
-        targetId: refItem.targetId,
-        url: refItem.url,
-        notes: refItem.notes,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-      OperationType.CREATE,
-      path
-    );
-  }
+  await mutateBundle(bookId, (b) => ({ ...b, references: [refItem, ...b.references] }));
   return refItem;
 }
 
-export async function deleteReference(uid: string, bookId: string, refId: string): Promise<void> {
-  if (isLocalOnly(uid)) return;
-  await runWrite(deleteDoc(doc(db, 'books', bookId, 'references', refId)), OperationType.DELETE, `books/${bookId}/references/${refId}`);
+export async function deleteReference(bookId: string, refId: string): Promise<void> {
+  await mutateBundle(bookId, (b) => ({ ...b, references: b.references.filter((r) => r.id !== refId) }));
 }
 
 // --- Explicit Sample Book Seeder ---
-export async function seedSampleBook(uid: string): Promise<BookBundle> {
-  const book = await createBook(uid, {
+export async function seedSampleBook(): Promise<BookBundle> {
+  const book = await createBook({
     title: 'The Salt Observatory',
     subtitle: 'A Novel of Tidal Memory & Forgotten Maps',
     genre: 'Literary Speculative',
@@ -684,6 +581,7 @@ export async function seedSampleBook(uid: string): Promise<BookBundle> {
   });
 
   const bookId = book.id;
+  const now = nowTimestamp();
   const w1Id = makeId('world');
   const w2Id = makeId('world');
   const c1Id = makeId('char');
@@ -711,7 +609,7 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
   const world: WorldEntry[] = [
     {
       id: w1Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       title: 'Kaldor Basalt Observatory',
       category: 'Locations',
@@ -720,10 +618,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       notes:
         'Built to chart anomalous drift currents across the outer sea stacks. Its lower vaults sit beneath the high-water mark, humming softly whenever low-pressure fronts roll in from the shelf.\n\nMost of the original logbooks were moved inland in 1962, though local boatmen claim the cellar annex still holds slate etchings of three islands struck from official maritime atlases.',
       imageUrls: [SAMPLE_WORLD_IMG],
+      createdAt: now,
+      updatedAt: now,
     },
     {
       id: w2Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       title: 'The Harmonic Tide Index',
       category: 'History & Lore',
@@ -732,13 +632,15 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       notes:
         'Unlike standard admiralty tables, the Harmonic Index measured recurring pockets of dead water where compass bearings drifted east by four degrees. Surveyors were ordered to redact the appendices after a supply schooner disappeared during the equinox of 1933.',
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
   ];
 
   const characters: Character[] = [
     {
       id: c1Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       name: 'Maren Halvorsen',
       role: 'Protagonist',
@@ -752,10 +654,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       relationships: 'Soren Lind (guarded alliance, later mentor-turned-rival on whether to publish the maps).\nDirector Nygard (former supervisor pressing her to certify the archive as empty).',
       portraitUrl: SAMPLE_CHAR_MAREN,
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
     {
       id: c2Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       name: 'Soren Lind',
       role: 'Supporting',
@@ -769,13 +673,15 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       relationships: 'Maren Halvorsen (initially suspicious of her ministry credentials, softens once she spots the watermark on plate IV).',
       portraitUrl: SAMPLE_CHAR_SOREN,
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
   ];
 
   const plot: PlotBeat[] = [
     {
       id: p1Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       act: 'Act I',
       beatType: 'Inciting Incident',
@@ -785,10 +691,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       summary: 'During the final inventory at Kaldor Observatory, Maren uncovers a sealed copper map tube omitted from the ministry ledger.',
       notes: 'The etching shows a curved harbor basin centered on coordinates currently marked as open water.',
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
     {
       id: p2Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       act: 'Act II',
       beatType: 'Midpoint',
@@ -798,10 +706,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       summary: 'Soren agrees to run Maren out to the basalt stacks during the lowest neap tide of the decade.',
       notes: 'They discover iron mooring rings driven horizontally into rock five fathoms above the ancient shelf line—evidence that the observatory logs recorded real landfall.',
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
     {
       id: p3Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       act: 'Act III',
       beatType: 'Climax',
@@ -811,13 +721,15 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       summary: 'With the autumn storm arriving six hours ahead of forecast, Maren must choose which ledger plates to carry out before the seawall floods.',
       notes: 'The climax hinges on preservation vs. human safety—echoing her father’s final entry.',
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
   ];
 
   const scenes: Scene[] = [
     {
       id: s1Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       order: 0,
       chapter: 'Chapter 1',
@@ -830,10 +742,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       content: s1Content,
       wordCount: countWords(s1Content),
       imageUrls: [SAMPLE_WORLD_IMG],
+      createdAt: now,
+      updatedAt: now,
     },
     {
       id: s2Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       order: 1,
       chapter: 'Chapter 2',
@@ -846,13 +760,15 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       content: s2Content,
       wordCount: countWords(s2Content),
       imageUrls: [],
+      createdAt: now,
+      updatedAt: now,
     },
   ];
 
   const references: ReferenceItem[] = [
     {
       id: r1Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       title: 'On Tide-Predicting Machines (1876)',
       refType: 'Book',
@@ -860,10 +776,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       targetId: w2Id,
       url: '',
       notes: 'Historical inspiration for Lord Kelvin’s brass harmonic analyzers and analog tidal prediction drums.',
+      createdAt: now,
+      updatedAt: now,
     },
     {
       id: r2Id,
-      ownerId: uid,
+      ownerId: LOCAL_UID,
       bookId,
       title: 'Atmosphere Note — Coastal Brutalism',
       refType: 'Quote',
@@ -871,87 +789,12 @@ When she pressed her palm against the base of Cabinet Nine to steady the folding
       targetId: '',
       url: '',
       notes: '"The sea does not erase masonry abruptly; it teaches it to hold the silence of salt."',
+      createdAt: now,
+      updatedAt: now,
     },
   ];
 
-  if (!isLocalOnly(uid)) {
-    const now = serverTimestamp();
-    const batch = writeBatch(db);
-    world.forEach((w) => batch.set(doc(db, 'books', bookId, 'world', w.id), { ...w, createdAt: now, updatedAt: now }));
-    characters.forEach((c) => batch.set(doc(db, 'books', bookId, 'characters', c.id), { ...c, createdAt: now, updatedAt: now }));
-    plot.forEach((p) => batch.set(doc(db, 'books', bookId, 'plot', p.id), { ...p, createdAt: now, updatedAt: now }));
-    scenes.forEach((s) => batch.set(doc(db, 'books', bookId, 'scenes', s.id), { ...s, createdAt: now, updatedAt: now }));
-    references.forEach((r) => batch.set(doc(db, 'books', bookId, 'references', r.id), { ...r, createdAt: now, updatedAt: now }));
-    await runWrite(batch.commit(), OperationType.WRITE, `books/${bookId}`);
-  }
-
   const bundle: BookBundle = { book, world, characters, plot, scenes, references };
-  await saveOfflineBundle(uid, bundle);
+  await saveOfflineBundle(LOCAL_UID, bundle);
   return bundle;
-}
-
-// --- Upload Offline-Only Books into Cloud Account ---
-export async function syncLocalBooksToCloud(targetUid: string): Promise<number> {
-  if (isLocalOnly(targetUid) || isBrowserOffline()) return 0;
-  const localBooks = await loadOfflineBooks(OFFLINE_UID);
-  if (localBooks.length === 0) return 0;
-
-  const localBundles = await loadAllLocalBundles(OFFLINE_UID);
-  let migrated = 0;
-
-  for (const lb of localBooks) {
-    const existingBundle = localBundles.find((b) => b.book.id === lb.id);
-    const createdBook = await createBook(targetUid, {
-      title: lb.title,
-      subtitle: lb.subtitle,
-      genre: lb.genre,
-      status: lb.status,
-      logline: lb.logline,
-      themes: lb.themes,
-      coverUrl: lb.coverUrl,
-      targetWords: lb.targetWords,
-    });
-
-    if (existingBundle) {
-      const now = serverTimestamp();
-      const batch = writeBatch(db);
-      const bookId = createdBook.id;
-      existingBundle.world.forEach((w) => {
-        const id = makeId('world');
-        batch.set(doc(db, 'books', bookId, 'world', id), {
-          ownerId: targetUid, bookId, title: w.title, category: w.category, summary: w.summary, details: w.details, notes: w.notes, imageUrls: sanitizeImages(w.imageUrls), createdAt: now, updatedAt: now,
-        });
-      });
-      existingBundle.characters.forEach((c) => {
-        const id = makeId('char');
-        batch.set(doc(db, 'books', bookId, 'characters', id), {
-          ownerId: targetUid, bookId, name: c.name, role: c.role, ageOrigin: c.ageOrigin, archetype: c.archetype, goal: c.goal, flaw: c.flaw, appearance: c.appearance, backstory: c.backstory, relationships: c.relationships, portraitUrl: c.portraitUrl, imageUrls: sanitizeImages(c.imageUrls), createdAt: now, updatedAt: now,
-        });
-      });
-      existingBundle.plot.forEach((p) => {
-        const id = makeId('plot');
-        batch.set(doc(db, 'books', bookId, 'plot', id), {
-          ownerId: targetUid, bookId, act: p.act, beatType: p.beatType, order: p.order, title: p.title, status: p.status, summary: p.summary, notes: p.notes, imageUrls: sanitizeImages(p.imageUrls), createdAt: now, updatedAt: now,
-        });
-      });
-      existingBundle.scenes.forEach((s) => {
-        const id = makeId('scene');
-        batch.set(doc(db, 'books', bookId, 'scenes', id), {
-          ownerId: targetUid, bookId, order: s.order, chapter: s.chapter, title: s.title, povCharacterId: s.povCharacterId, povName: s.povName, setting: s.setting, status: s.status, synopsis: s.synopsis, content: s.content, wordCount: s.wordCount, imageUrls: sanitizeImages(s.imageUrls), createdAt: now, updatedAt: now,
-        });
-      });
-      existingBundle.references.forEach((r) => {
-        const id = makeId('ref');
-        batch.set(doc(db, 'books', bookId, 'references', id), {
-          ownerId: targetUid, bookId, title: r.title, refType: r.refType, targetSection: r.targetSection, targetId: r.targetId, url: r.url, notes: r.notes, createdAt: now, updatedAt: now,
-        });
-      });
-      await runWrite(batch.commit(), OperationType.WRITE, `books/${bookId}`);
-    }
-    await deleteOfflineBundle(OFFLINE_UID, lb.id);
-    migrated++;
-  }
-
-  await saveOfflineBooks(OFFLINE_UID, []);
-  return migrated;
 }

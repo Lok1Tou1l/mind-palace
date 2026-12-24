@@ -1,28 +1,102 @@
 @import "tailwindcss";
 
-@theme {
-  --font-serif: "Fraunces", Georgia, serif;
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+@custom-variant dark (&:where(.dark, .dark *));
 
-  --color-paper: #fafaf9;
-  --color-sheet: #ffffff;
-  --color-paper-muted: #f3f2ef;
-  --color-ink: #181715;
-  --color-ink-muted: #64625d;
-  --color-ink-subtle: #8c8982;
-  --color-hairline: #e6e4df;
-  --color-hairline-strong: #d4d1c9;
-  --color-cobalt: #1e3a8a;
-  --color-cobalt-hover: #172e6e;
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-editor: "Literata", Georgia, serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  /* Midnight Library (Default Dark Theme) */
+  --bg-primary: #17131F;
+  --bg-secondary: #211B2A;
+  --bg-elevated: #2B2335;
+
+  --accent-primary: #A78BDA;
+  --accent-secondary: #C4AFE9;
+  --accent-ink: #17131F;
+  --accent-soft: rgba(167, 139, 218, 0.14);
+
+  --text-primary: #F0E8DC;
+  --text-secondary: #A79CAB;
+  --text-muted: #766D7C;
+
+  --border-subtle: #393041;
+  --border-strong: #4F4359;
+
+  --success: #87B99A;
+  --warning: #D9B779;
+  --error: #D88989;
+  --error-soft: rgba(216, 137, 137, 0.12);
+
+  --overlay-bg: rgba(14, 10, 20, 0.72);
+  --mark-bg: #17131F;
+
+  /* Layout */
+  --sidebar-width: 240px;
+  --header-height: 64px;
+  --content-max-width: 1040px;
+
+  /* Spacing & Radius */
+  --space-unit: 8px;
+  --radius-small: 6px;
+  --radius-medium: 10px;
+  --radius-large: 16px;
+}
+
+html[data-theme="paper"] {
+  /* Paper & Ink (Light Theme Alternative) */
+  --bg-primary: #F6F2EA;
+  --bg-secondary: #EDE7DC;
+  --bg-elevated: #FFFFFF;
+
+  --accent-primary: #6D529F;
+  --accent-secondary: #533B80;
+  --accent-ink: #FAF7F2;
+  --accent-soft: rgba(109, 82, 159, 0.10);
+
+  --text-primary: #1F1A24;
+  --text-secondary: #5C5365;
+  --text-muted: #7D7387;
+
+  --border-subtle: #D8D0C2;
+  --border-strong: #C2B8A8;
+
+  --success: #3B7652;
+  --warning: #92681F;
+  --error: #A63F3F;
+  --error-soft: rgba(166, 63, 63, 0.08);
+
+  --overlay-bg: rgba(27, 22, 34, 0.45);
+  --mark-bg: #17131F;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: var(--color-paper);
-    color: var(--color-ink);
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 14px;
     scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
+  html[data-theme="paper"] {
+    color-scheme: light;
+  }
+
+  body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  ::selection {
+    background: rgba(167, 139, 218, 0.28);
+    color: var(--text-primary);
   }
 
   h1, h2, .font-display {
@@ -31,12 +105,60 @@
   }
 
   button, a, input, textarea, select {
-    outline-color: var(--color-cobalt);
+    outline-color: var(--accent-primary);
   }
+
+  select option {
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-muted);
+  }
+}
+
+.font-editor {
+  font-family: var(--font-editor);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars suited for dark library surfaces */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+@keyframes wmpDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-dialog-in {
+  animation: wmpDialogIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

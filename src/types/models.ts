@@ -1,16 +1,25 @@
-import type { Timestamp } from 'firebase/firestore';
-
 export type BookStatus = 'Concept' | 'Outlining' | 'Drafting' | 'Revising' | 'Complete';
 export const BOOK_STATUSES: BookStatus[] = ['Concept', 'Outlining', 'Drafting', 'Revising', 'Complete'];
 
-export type WorldCategory = 'Locations' | 'History & Lore' | 'Magic & Tech' | 'Factions' | 'Culture' | 'Other';
-export const WORLD_CATEGORIES: WorldCategory[] = [
+export type WorldCategory =
+  | 'Locations'
+  | 'Kingdoms & Civilizations'
+  | 'Cultures'
+  | 'History & Events'
+  | 'Magic & Tech'
+  | 'Organizations'
+  | 'History & Lore'
+  | 'Factions'
+  | 'Culture'
+  | 'Other'
+  | (string & {});
+export const WORLD_CATEGORIES: string[] = [
   'Locations',
-  'History & Lore',
+  'Kingdoms & Civilizations',
+  'Cultures',
+  'History & Events',
   'Magic & Tech',
-  'Factions',
-  'Culture',
-  'Other',
+  'Organizations',
 ];
 
 export type CharacterRole = 'Protagonist' | 'Antagonist' | 'Supporting' | 'Minor';
@@ -88,6 +97,29 @@ export const LIMITS = {
   idMax: 128,
 } as const;
 
+export type TimestampLike =
+  | number
+  | string
+  | { _ms?: number; seconds?: number; nanoseconds?: number; toMillis?: () => number; toDate?: () => Date };
+
+export function nowTimestamp(): { _ms: number } {
+  return { _ms: Date.now() };
+}
+
+export function timestampToMs(ts?: TimestampLike): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.toDate === 'function') return ts.toDate().getTime();
+  if (typeof ts._ms === 'number') return ts._ms;
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000 + Math.floor((ts.nanoseconds ?? 0) / 1e6);
+  return 0;
+}
+
 export interface Book {
   id: string;
   ownerId: string;
@@ -99,8 +131,9 @@ export interface Book {
   themes: string;
   coverUrl: string;
   targetWords: number;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  archived?: boolean;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface WorldEntry {
@@ -113,8 +146,10 @@ export interface WorldEntry {
   details: string;
   notes: string;
   imageUrls: string[];
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  tags?: string[];
+  relatedEntryIds?: string[];
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface Character {
@@ -132,8 +167,21 @@ export interface Character {
   relationships: string;
   portraitUrl: string;
   imageUrls: string[];
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  // Optional expanded profile fields
+  aliases?: string;
+  age?: string;
+  species?: string;
+  traits?: string;
+  strengths?: string;
+  weaknesses?: string;
+  motivations?: string;
+  fears?: string;
+  beliefs?: string;
+  arc?: string;
+  storyStatus?: string;
+  firstAppearance?: string;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface PlotBeat {
@@ -148,8 +196,14 @@ export interface PlotBeat {
   summary: string;
   notes: string;
   imageUrls: string[];
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  // Optional hierarchy & relation links
+  chapter?: string;
+  povCharacterId?: string;
+  relatedCharacterIds?: string[];
+  relatedWorldIds?: string[];
+  linkedSceneIds?: string[];
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface Scene {
@@ -167,8 +221,8 @@ export interface Scene {
   content: string;
   wordCount: number;
   imageUrls: string[];
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface ReferenceItem {
@@ -181,8 +235,8 @@ export interface ReferenceItem {
   targetId: string;
   url: string;
   notes: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface BookBundle {
@@ -194,7 +248,7 @@ export interface BookBundle {
   references: ReferenceItem[];
 }
 
-export type WorkspaceTab = 'overview' | 'world' | 'characters' | 'plot' | 'scenes';
+export type WorkspaceTab = 'overview' | 'world' | 'characters' | 'plot' | 'scenes' | 'references' | 'export';
 
 export interface ExportOptions {
   includeOverview: boolean;
@@ -229,17 +283,9 @@ export function isValidImageOrLinkUrl(url: string): boolean {
   }
 }
 
-export function formatRelativeDate(ts?: Timestamp | { _ms?: number; seconds?: number; toDate?: () => Date }): string {
-  if (!ts) return 'Just now';
-  let ms: number | null = null;
-  if (typeof (ts as Timestamp).toDate === 'function') {
-    ms = (ts as Timestamp).toDate().getTime();
-  } else if (typeof (ts as { _ms?: number })._ms === 'number') {
-    ms = (ts as { _ms: number })._ms;
-  } else if (typeof (ts as { seconds?: number }).seconds === 'number') {
-    ms = (ts as { seconds: number }).seconds * 1000;
-  }
-  if (ms === null || Number.isNaN(ms)) return 'Just now';
+export function formatRelativeDate(ts?: TimestampLike): string {
+  const ms = timestampToMs(ts);
+  if (!ms || Number.isNaN(ms)) return 'Just now';
   const date = new Date(ms);
   const diffMs = Date.now() - date.getTime();
   const diffMin = Math.floor(diffMs / 60000);

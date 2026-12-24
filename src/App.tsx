@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { ArrowLeft, Download, LogOut, Plus, RefreshCw } from 'lucide-react';
-import { auth, googleProvider } from './lib/firebase';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { Menu, Plus, Search } from 'lucide-react';
+import { clearAccessToken, googleSignIn, googleSignOut, initGoogleAuth } from './lib/firebase';
 import {
   createBook,
   createCharacter,
@@ -15,11 +15,13 @@ import {
   deleteReference,
   deleteScene,
   deleteWorldEntry,
+  listAllBookBundles,
   listBooks,
   loadBookBundle,
-  OFFLINE_UID,
+  migrateLegacyCachedBooks,
+  reorderPlotBeats,
+  saveRestoredBookBundle,
   seedSampleBook,
-  syncLocalBooksToCloud,
   updateBook,
   updateCharacter,
   updatePlotBeat,
@@ -27,20 +29,23 @@ import {
   updateWorldEntry,
 } from './lib/dataService';
 import {
-  isOfflineModePreferred,
-  loadOfflineBooks,
-  saveOfflineBooks,
-  saveOfflineBundle,
-  setOfflineModePreferred,
-} from './lib/offlineStore';
+  backupBookToDrive,
+  DriveAuthError,
+  getLastDriveBackupTime,
+  isAutoBackupEnabled,
+  resetDriveCache,
+  setAutoBackupEnabled,
+} from './lib/driveBackup';
+import { isOfflineModePreferred, setOfflineModePreferred } from './lib/offlineStore';
+import { applyThemeToDocument, loadPreferences, savePreferences, type UserPreferences } from './lib/preferences';
 import { setWindowTitle } from './lib/platform';
 import {
   type Book,
   type BookBundle,
-  type BookStatus,
   type Character,
   type CharacterRole,
   countWords,
+  formatRelativeDate,
   type PlotAct,
   type PlotBeat,
   type PlotBeatType,
@@ -52,7 +57,11 @@ import {
   type WorkspaceTab,
 } from './types/models';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { BrandMark } from './components/BrandMark';
+import { IntroSplash } from './components/IntroSplash';
+import { LoadingMark, LoadingOverlay } from './components/LoadingMark';
+import { AppSidebar, type LibraryFilter } from './components/AppSidebar';
+import { CommandPalette } from './components/CommandPalette';
+import { SettingsModal } from './components/SettingsModal';
 import { LandingView } from './components/LandingView';
 import { LibraryView } from './components/LibraryView';
 import { BookOverviewView } from './components/BookOverviewView';
@@ -60,20 +69,33 @@ import { WorldView } from './components/WorldView';
 import { CharactersView } from './components/CharactersView';
 import { PlotView } from './components/PlotView';
 import { ScenesView } from './components/ScenesView';
+import { ReferencesView } from './components/ReferencesView';
 import { ExportModal } from './components/ExportModal';
+import { DriveBackupModal } from './components/DriveBackupModal';
 import { PrintDocument } from './components/PrintDocument';
 
-const WORKSPACE_TABS: { id: WorkspaceTab; label: string }[] = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'world', label: 'World' },
-  { id: 'characters', label: 'Characters' },
-  { id: 'plot', label: 'Plot' },
-  { id: 'scenes', label: 'Scenes' },
-];
+const TAB_LABELS: Record<WorkspaceTab, string> = {
+  overview: 'Overview',
+  world: 'World Building',
+  characters: 'Characters',
+  plot: 'Plot Outline',
+  scenes: 'Writing Studio',
+  references: 'References',
+  export: 'Export Center',
+};
 
-function FolioApp() {
+const AUTO_BACKUP_DEBOUNCE_MS = 2500;
+
+function MindPalaceApp() {
+  const [prefs, setPrefs] = useState<UserPreferences>(() => {
+    const loaded = loadPreferences();
+    applyThemeToDocument(loaded.theme);
+    return loaded;
+  });
+
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [driveToken, setDriveToken] = useState<string | null>(null);
   const [offlineMode, setOfflineMode] = useState<boolean>(() => isOfflineModePreferred());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -83,18 +105,80 @@ function FolioApp() {
 
   const [books, setBooks] = useState<Book[]>([]);
   const [loadingBooks, setLoadingBooks] = useState(false);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
   const [showNewModal, setShowNewModal] = useState(false);
 
   const [activeBook, setActiveBook] = useState<Book | null>(null);
   const [bundle, setBundle] = useState<BookBundle | null>(null);
   const [loadingBundle, setLoadingBundle] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
-  const [showExportModal, setShowExportModal] = useState(false);
+  const [pendingSceneId, setPendingSceneId] = useState<string | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
 
-  const [pendingLocalCount, setPendingLocalCount] = useState(0);
-  const [syncingLocal, setSyncingLocal] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showDriveModal, setShowDriveModal] = useState(false);
 
-  const effectiveUid = user?.uid ?? (offlineMode ? OFFLINE_UID : null);
+  const [autoBackup, setAutoBackup] = useState<boolean>(() => isAutoBackupEnabled());
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupError, setBackupError] = useState('');
+  const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => getLastDriveBackupTime());
+
+  const [showIntro, setShowIntro] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('wmp_intro_shown') !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const pendingBookIdsRef = useRef<Set<string>>(new Set());
+  const backupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const driveTokenRef = useRef<string | null>(null);
+  const autoBackupRef = useRef<boolean>(autoBackup);
+  const isOnlineRef = useRef<boolean>(isOnline);
+
+  driveTokenRef.current = driveToken;
+  autoBackupRef.current = autoBackup;
+  isOnlineRef.current = isOnline;
+
+  const updatePrefs = useCallback((patch: Partial<UserPreferences>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.theme) applyThemeToDocument(patch.theme);
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    updatePrefs({ theme: prefs.theme === 'midnight' ? 'paper' : 'midnight' });
+  }, [prefs.theme, updatePrefs]);
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleFinishIntro = useCallback(() => {
+    setShowIntro(false);
+    try {
+      sessionStorage.setItem('wmp_intro_shown', '1');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, []);
+
+  const hasEnteredApp = Boolean(user || offlineMode);
+  const localBookIds = useMemo(() => new Set(books.map((b) => b.id)), [books]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -108,8 +192,9 @@ function FolioApp() {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
+    const unsub = initGoogleAuth((nextUser, token) => {
       setUser(nextUser);
+      setDriveToken(token);
       if (nextUser) {
         setOfflineMode(false);
         setOfflineModePreferred(false);
@@ -119,38 +204,30 @@ function FolioApp() {
     return unsub;
   }, []);
 
-  const refreshBooks = useCallback(async (uid: string) => {
+  const handleAuthExpired = useCallback(() => {
+    clearAccessToken();
+    setDriveToken(null);
+    setBackupError('Drive session expired. Reconnect to resume auto-backup.');
+  }, []);
+
+  const refreshBooks = useCallback(async (legacyUid?: string) => {
     setLoadingBooks(true);
     try {
-      const list = await listBooks(uid);
-      setBooks(list);
-      if (uid !== OFFLINE_UID) {
-        const localOnly = await loadOfflineBooks(OFFLINE_UID);
-        setPendingLocalCount(localOnly.length);
-      } else {
-        setPendingLocalCount(0);
+      if (legacyUid) {
+        await migrateLegacyCachedBooks(legacyUid);
       }
+      const list = await listBooks();
+      setBooks(list);
     } finally {
       setLoadingBooks(false);
     }
   }, []);
 
   useEffect(() => {
-    if (authReady && effectiveUid) {
-      void refreshBooks(effectiveUid);
+    if (authReady && hasEnteredApp) {
+      void refreshBooks(user?.uid);
     }
-  }, [authReady, effectiveUid, refreshBooks]);
-
-  // Persist local IndexedDB mirrors whenever books or bundle change
-  useEffect(() => {
-    if (!effectiveUid || loadingBooks) return;
-    void saveOfflineBooks(effectiveUid, books);
-  }, [effectiveUid, books, loadingBooks]);
-
-  useEffect(() => {
-    if (!effectiveUid || !bundle || loadingBundle) return;
-    void saveOfflineBundle(effectiveUid, bundle);
-  }, [effectiveUid, bundle, loadingBundle]);
+  }, [authReady, hasEnteredApp, user?.uid, refreshBooks]);
 
   useEffect(() => {
     if (activeBook?.title) {
@@ -160,20 +237,118 @@ function FolioApp() {
     }
   }, [activeBook?.title]);
 
+  const flushPendingBackups = useCallback(async () => {
+    const token = driveTokenRef.current;
+    if (!token || !isOnlineRef.current || pendingBookIdsRef.current.size === 0) return;
+
+    const ids = Array.from(pendingBookIdsRef.current);
+    pendingBookIdsRef.current.clear();
+
+    setBackingUp(true);
+    setBackupError('');
+    try {
+      const currentBooks = await listBooks();
+      for (const bookId of ids) {
+        const target = currentBooks.find((b) => b.id === bookId);
+        if (!target) continue;
+        const fullBundle = await loadBookBundle(target);
+        await backupBookToDrive(token, fullBundle);
+      }
+      setLastBackupAt(Date.now());
+    } catch (err) {
+      ids.forEach((id) => pendingBookIdsRef.current.add(id));
+      if (err instanceof DriveAuthError) {
+        handleAuthExpired();
+      } else {
+        setBackupError(err instanceof Error ? err.message : 'Auto-backup failed.');
+      }
+    } finally {
+      setBackingUp(false);
+    }
+  }, [handleAuthExpired]);
+
+  const scheduleAutoBackup = useCallback(
+    (bookId: string) => {
+      pendingBookIdsRef.current.add(bookId);
+      if (!driveTokenRef.current || !autoBackupRef.current || !isOnlineRef.current) return;
+
+      if (backupTimerRef.current) clearTimeout(backupTimerRef.current);
+      backupTimerRef.current = setTimeout(() => {
+        void flushPendingBackups();
+      }, AUTO_BACKUP_DEBOUNCE_MS);
+    },
+    [flushPendingBackups]
+  );
+
+  useEffect(() => {
+    if (driveToken && autoBackup && isOnline && pendingBookIdsRef.current.size > 0) {
+      void flushPendingBackups();
+    }
+  }, [driveToken, autoBackup, isOnline, flushPendingBackups]);
+
+  useEffect(() => {
+    return () => {
+      if (backupTimerRef.current) clearTimeout(backupTimerRef.current);
+    };
+  }, []);
+
+  const handleBackupAllNow = useCallback(async () => {
+    const token = driveTokenRef.current;
+    if (!token || !isOnlineRef.current) return;
+
+    setBackingUp(true);
+    setBackupError('');
+    try {
+      const allBundles = await listAllBookBundles();
+      for (const b of allBundles) {
+        await backupBookToDrive(token, b);
+      }
+      pendingBookIdsRef.current.clear();
+      setLastBackupAt(Date.now());
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        handleAuthExpired();
+      } else {
+        setBackupError(err instanceof Error ? err.message : 'Backup failed.');
+      }
+    } finally {
+      setBackingUp(false);
+    }
+  }, [handleAuthExpired]);
+
   const handleSignIn = async () => {
     setSigningIn(true);
     setAuthError('');
+    setBackupError('');
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await googleSignIn();
+      setUser(result.user);
+      setDriveToken(result.accessToken);
       setOfflineMode(false);
       setOfflineModePreferred(false);
+      await refreshBooks(result.user.uid);
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
       const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `This domain (${host}) is not authorized in Google Sign-In yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, or click "Work offline" to write locally right away.`
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setAuthError(msg);
       }
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleToggleAutoBackup = (enabled: boolean) => {
+    setAutoBackup(enabled);
+    setAutoBackupEnabled(enabled);
+    if (enabled && driveToken && isOnline && pendingBookIdsRef.current.size > 0) {
+      void flushPendingBackups();
     }
   };
 
@@ -184,8 +359,14 @@ function FolioApp() {
   };
 
   const handleExitSession = async () => {
+    if (backupTimerRef.current) clearTimeout(backupTimerRef.current);
+    pendingBookIdsRef.current.clear();
+    resetDriveCache();
+    setDriveToken(null);
+    setBackupError('');
+    setFocusMode(false);
     if (user) {
-      await signOut(auth);
+      await googleSignOut();
     }
     setOfflineMode(false);
     setOfflineModePreferred(false);
@@ -194,52 +375,57 @@ function FolioApp() {
     setBundle(null);
   };
 
-  const handleSyncLocalBooks = async () => {
-    if (!user || !isOnline) return;
-    setSyncingLocal(true);
-    try {
-      await syncLocalBooksToCloud(user.uid);
-      setPendingLocalCount(0);
-      await refreshBooks(user.uid);
-    } finally {
-      setSyncingLocal(false);
+  const handleRestoreBundle = async (restored: BookBundle) => {
+    const saved = await saveRestoredBookBundle(restored);
+    await refreshBooks();
+    if (activeBook?.id === saved.book.id) {
+      setActiveBook(saved.book);
+      setBundle(saved);
     }
   };
 
-  const handleOpenBook = async (book: Book) => {
-    if (!effectiveUid) return;
+  const handleOpenBook = async (book: Book, tab: WorkspaceTab = 'overview') => {
     setActiveBook(book);
-    setActiveTab('overview');
+    setActiveTab(tab);
+    setFocusMode(false);
+    updatePrefs({ lastBookId: book.id, lastSection: tab });
     setLoadingBundle(true);
     try {
-      const loaded = await loadBookBundle(effectiveUid, book);
+      const loaded = await loadBookBundle(book);
       setBundle(loaded);
     } finally {
       setLoadingBundle(false);
     }
   };
 
+  const handleSelectTab = (tab: WorkspaceTab) => {
+    setActiveTab(tab);
+    if (tab !== 'scenes') setFocusMode(false);
+    updatePrefs({ lastSection: tab });
+  };
+
   const handleBackToLibrary = () => {
     setActiveBook(null);
     setBundle(null);
-    if (effectiveUid) void refreshBooks(effectiveUid);
+    setFocusMode(false);
+    updatePrefs({ lastBookId: null });
+    void refreshBooks();
   };
 
   const handleCreateBook = async (input: {
     title: string;
     subtitle: string;
     genre: string;
-    status: BookStatus;
     logline: string;
-    themes: string;
     coverUrl: string;
-    targetWords: number;
   }) => {
-    if (!effectiveUid) return;
-    const created = await createBook(effectiveUid, input);
-    const nextBooks = [created, ...books];
-    setBooks(nextBooks);
-    await saveOfflineBooks(effectiveUid, nextBooks);
+    const created = await createBook({
+      ...input,
+      status: 'Concept',
+      themes: '',
+      targetWords: 65000,
+    });
+    setBooks((prev) => [created, ...prev]);
     const emptyBundle: BookBundle = {
       book: created,
       world: [],
@@ -248,18 +434,24 @@ function FolioApp() {
       scenes: [],
       references: [],
     };
-    await saveOfflineBundle(effectiveUid, emptyBundle);
     setActiveBook(created);
     setBundle(emptyBundle);
     setActiveTab('overview');
+    scheduleAutoBackup(created.id);
+  };
+
+  const handleToggleArchive = async (bookId: string, archived: boolean) => {
+    const updated = await updateBook(bookId, { archived });
+    if (updated) {
+      setBooks((prev) => prev.map((b) => (b.id === bookId ? updated : b)));
+      scheduleAutoBackup(bookId);
+    }
   };
 
   const handleDeleteBook = async (bookId: string) => {
-    if (!effectiveUid) return;
-    await deleteBookWithChildren(effectiveUid, bookId);
-    const nextBooks = books.filter((b) => b.id !== bookId);
-    setBooks(nextBooks);
-    await saveOfflineBooks(effectiveUid, nextBooks);
+    await deleteBookWithChildren(bookId);
+    pendingBookIdsRef.current.delete(bookId);
+    setBooks((prev) => prev.filter((b) => b.id !== bookId));
     if (activeBook?.id === bookId) {
       setActiveBook(null);
       setBundle(null);
@@ -267,23 +459,23 @@ function FolioApp() {
   };
 
   const handleSeedSample = async () => {
-    if (!effectiveUid) return;
-    const seededBundle = await seedSampleBook(effectiveUid);
-    const nextBooks = [seededBundle.book, ...books];
-    setBooks(nextBooks);
-    await saveOfflineBooks(effectiveUid, nextBooks);
+    const seededBundle = await seedSampleBook();
+    setBooks((prev) => [seededBundle.book, ...prev]);
     setActiveBook(seededBundle.book);
     setBundle(seededBundle);
     setActiveTab('overview');
+    scheduleAutoBackup(seededBundle.book.id);
   };
 
   // --- Book Overview Updates ---
   const handleUpdateBook = async (patch: Partial<Book>) => {
-    if (!effectiveUid || !activeBook) return;
-    await updateBook(effectiveUid, activeBook.id, patch);
-    setActiveBook((prev) => (prev ? { ...prev, ...patch } : prev));
-    setBundle((prev) => (prev ? { ...prev, book: { ...prev.book, ...patch } } : prev));
-    setBooks((prev) => prev.map((b) => (b.id === activeBook.id ? { ...b, ...patch } : b)));
+    if (!activeBook) return;
+    const updated = await updateBook(activeBook.id, patch);
+    const nextBook = updated ?? { ...activeBook, ...patch };
+    setActiveBook(nextBook);
+    setBundle((prev) => (prev ? { ...prev, book: nextBook } : prev));
+    setBooks((prev) => prev.map((b) => (b.id === activeBook.id ? nextBook : b)));
+    scheduleAutoBackup(activeBook.id);
   };
 
   // --- References ---
@@ -295,65 +487,76 @@ function FolioApp() {
     url: string;
     notes: string;
   }) => {
-    if (!effectiveUid || !activeBook) return;
-    const created = await createReference(effectiveUid, activeBook.id, input);
+    if (!activeBook) return;
+    const created = await createReference(activeBook.id, input);
     setBundle((prev) => (prev ? { ...prev, references: [created, ...prev.references] } : prev));
+    scheduleAutoBackup(activeBook.id);
   };
 
   const handleDeleteReference = async (refId: string) => {
-    if (!effectiveUid || !activeBook) return;
-    await deleteReference(effectiveUid, activeBook.id, refId);
+    if (!activeBook) return;
+    await deleteReference(activeBook.id, refId);
     setBundle((prev) =>
       prev ? { ...prev, references: prev.references.filter((r) => r.id !== refId) } : prev
     );
+    scheduleAutoBackup(activeBook.id);
   };
 
   // --- World ---
   const handleCreateWorld = async (input: { title: string; category: WorldCategory }): Promise<WorldEntry> => {
-    if (!effectiveUid || !activeBook) throw new Error('No active book.');
-    const created = await createWorldEntry(effectiveUid, activeBook.id, input);
+    if (!activeBook) throw new Error('No active book.');
+    const created = await createWorldEntry(activeBook.id, input);
     setBundle((prev) => (prev ? { ...prev, world: [...prev.world, created] } : prev));
+    scheduleAutoBackup(activeBook.id);
     return created;
   };
 
   const handleUpdateWorld = async (entryId: string, patch: Partial<WorldEntry>) => {
-    if (!effectiveUid || !activeBook) return;
-    await updateWorldEntry(effectiveUid, activeBook.id, entryId, patch);
+    if (!activeBook) return;
+    await updateWorldEntry(activeBook.id, entryId, patch);
     setBundle((prev) =>
       prev ? { ...prev, world: prev.world.map((w) => (w.id === entryId ? { ...w, ...patch } : w)) } : prev
     );
+    scheduleAutoBackup(activeBook.id);
   };
 
   const handleDeleteWorld = async (entryId: string) => {
-    if (!effectiveUid || !activeBook) return;
-    await deleteWorldEntry(effectiveUid, activeBook.id, entryId);
+    if (!activeBook) return;
+    await deleteWorldEntry(activeBook.id, entryId);
     setBundle((prev) => (prev ? { ...prev, world: prev.world.filter((w) => w.id !== entryId) } : prev));
+    scheduleAutoBackup(activeBook.id);
   };
 
   // --- Characters ---
   const handleCreateCharacter = async (input: { name: string; role: CharacterRole }): Promise<Character> => {
-    if (!effectiveUid || !activeBook) throw new Error('No active book.');
-    const created = await createCharacter(effectiveUid, activeBook.id, input);
+    if (!activeBook) throw new Error('No active book.');
+    const created = await createCharacter(activeBook.id, input);
     setBundle((prev) => (prev ? { ...prev, characters: [...prev.characters, created] } : prev));
+    scheduleAutoBackup(activeBook.id);
     return created;
   };
 
-  const handleUpdateCharacter = async (charId: string, patch: Partial<Character>) => {
-    if (!effectiveUid || !activeBook) return;
-    await updateCharacter(effectiveUid, activeBook.id, charId, patch);
+  const handleUpdateCharacter = async (
+    charId: string,
+    patch: Partial<Omit<Character, 'id' | 'ownerId' | 'bookId' | 'createdAt' | 'updatedAt'>>
+  ) => {
+    if (!activeBook) return;
+    await updateCharacter(activeBook.id, charId, patch);
     setBundle((prev) =>
       prev
         ? { ...prev, characters: prev.characters.map((c) => (c.id === charId ? { ...c, ...patch } : c)) }
         : prev
     );
+    scheduleAutoBackup(activeBook.id);
   };
 
   const handleDeleteCharacter = async (charId: string) => {
-    if (!effectiveUid || !activeBook) return;
-    await deleteCharacter(effectiveUid, activeBook.id, charId);
+    if (!activeBook) return;
+    await deleteCharacter(activeBook.id, charId);
     setBundle((prev) =>
       prev ? { ...prev, characters: prev.characters.filter((c) => c.id !== charId) } : prev
     );
+    scheduleAutoBackup(activeBook.id);
   };
 
   // --- Plot ---
@@ -363,309 +566,380 @@ function FolioApp() {
     order: number;
     title: string;
   }): Promise<PlotBeat> => {
-    if (!effectiveUid || !activeBook) throw new Error('No active book.');
-    const created = await createPlotBeat(effectiveUid, activeBook.id, input);
+    if (!activeBook) throw new Error('No active book.');
+    const created = await createPlotBeat(activeBook.id, input);
     setBundle((prev) => (prev ? { ...prev, plot: [...prev.plot, created] } : prev));
+    scheduleAutoBackup(activeBook.id);
     return created;
   };
 
-  const handleUpdatePlot = async (beatId: string, patch: Partial<PlotBeat>) => {
-    if (!effectiveUid || !activeBook) return;
-    await updatePlotBeat(effectiveUid, activeBook.id, beatId, patch);
+  const handleUpdatePlot = async (
+    beatId: string,
+    patch: Partial<Omit<PlotBeat, 'id' | 'ownerId' | 'bookId' | 'createdAt' | 'updatedAt'>>
+  ) => {
+    if (!activeBook) return;
+    await updatePlotBeat(activeBook.id, beatId, patch);
     setBundle((prev) =>
       prev ? { ...prev, plot: prev.plot.map((b) => (b.id === beatId ? { ...b, ...patch } : b)) } : prev
     );
+    scheduleAutoBackup(activeBook.id);
+  };
+
+  const handleReorderPlot = async (orderedIds: string[]) => {
+    if (!activeBook) return;
+    await reorderPlotBeats(activeBook.id, orderedIds);
+    setBundle((prev) => {
+      if (!prev) return prev;
+      const rank = new Map(orderedIds.map((id, i) => [id, i]));
+      const plot = [...prev.plot]
+        .map((p) => (rank.has(p.id) ? { ...p, order: rank.get(p.id)! } : p))
+        .sort((a, b) => a.order - b.order);
+      return { ...prev, plot };
+    });
+    scheduleAutoBackup(activeBook.id);
   };
 
   const handleDeletePlot = async (beatId: string) => {
-    if (!effectiveUid || !activeBook) return;
-    await deletePlotBeat(effectiveUid, activeBook.id, beatId);
+    if (!activeBook) return;
+    await deletePlotBeat(activeBook.id, beatId);
     setBundle((prev) => (prev ? { ...prev, plot: prev.plot.filter((b) => b.id !== beatId) } : prev));
+    scheduleAutoBackup(activeBook.id);
   };
 
   // --- Scenes ---
   const handleCreateScene = async (input: { order: number; chapter: string; title: string }): Promise<Scene> => {
-    if (!effectiveUid || !activeBook) throw new Error('No active book.');
-    const created = await createScene(effectiveUid, activeBook.id, input);
+    if (!activeBook) throw new Error('No active book.');
+    const created = await createScene(activeBook.id, input);
     setBundle((prev) => (prev ? { ...prev, scenes: [...prev.scenes, created] } : prev));
+    scheduleAutoBackup(activeBook.id);
     return created;
   };
 
   const handleUpdateScene = async (sceneId: string, patch: Partial<Scene>) => {
-    if (!effectiveUid || !activeBook) return;
+    if (!activeBook) return;
     const finalPatch = patch.content !== undefined ? { ...patch, wordCount: countWords(patch.content) } : patch;
-    await updateScene(effectiveUid, activeBook.id, sceneId, finalPatch);
+    await updateScene(activeBook.id, sceneId, finalPatch);
     setBundle((prev) =>
       prev
         ? { ...prev, scenes: prev.scenes.map((s) => (s.id === sceneId ? { ...s, ...finalPatch } : s)) }
         : prev
     );
+    scheduleAutoBackup(activeBook.id);
   };
 
   const handleDeleteScene = async (sceneId: string) => {
-    if (!effectiveUid || !activeBook) return;
-    await deleteScene(effectiveUid, activeBook.id, sceneId);
+    if (!activeBook) return;
+    await deleteScene(activeBook.id, sceneId);
     setBundle((prev) => (prev ? { ...prev, scenes: prev.scenes.filter((s) => s.id !== sceneId) } : prev));
+    scheduleAutoBackup(activeBook.id);
   };
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#FAFAF9] flex flex-col items-center justify-center gap-3">
-        <BrandMark size="lg" />
-        <p className="font-serif text-xl text-[#8C8982]">Writer's Mind Palace</p>
-      </div>
-    );
-  }
+  const handleJumpToScene = (sceneId?: string) => {
+    if (sceneId) setPendingSceneId(sceneId);
+    handleSelectTab('scenes');
+  };
 
-  if (!effectiveUid) {
-    return (
-      <LandingView
-        onSignIn={handleSignIn}
-        onContinueOffline={handleContinueOffline}
-        signingIn={signingIn}
-        authError={authError}
-      />
-    );
-  }
-
-  const sessionNote = !isOnline
-    ? 'Offline · Saved locally'
-    : offlineMode
-    ? 'Local session · Saved on this device'
-    : '';
+  const isDriveConnected = Boolean(driveToken && isOnline);
+  const backupStatusLabel = backingUp
+    ? 'Backing up...'
+    : !isOnline
+    ? 'Saved locally'
+    : !driveToken
+    ? user
+      ? 'Reconnect Drive'
+      : 'Connect Drive'
+    : !autoBackup
+    ? 'Drive connected'
+    : lastBackupAt
+    ? `Backed up ${formatRelativeDate(lastBackupAt)}`
+    : 'Drive ready';
 
   return (
-    <div className="min-h-screen bg-[#FAFAF9] text-[#181715]">
-      <div className="no-print flex flex-col min-h-screen">
-        {/* Top Bar Contract: 3 zones separated by gap-8 */}
-        <header className="h-16 px-6 md:px-10 border-b border-[#E6E4DF] bg-[#FAFAF9]/95 sticky top-0 z-30 flex items-center justify-between gap-8">
-          <button
-            type="button"
-            onClick={handleBackToLibrary}
-            className="inline-flex items-center gap-2.5 font-serif text-xl font-medium tracking-tight text-[#181715] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <BrandMark size="md" />
-            Writer's Mind Palace
-          </button>
+    <>
+      {showIntro && <IntroSplash onFinish={handleFinishIntro} />}
+      {signingIn && <LoadingOverlay fullScreen label="Connecting Google Drive..." />}
+      {!authReady ? (
+        <div className="min-h-screen bg-[var(--bg-primary)] flex items-center justify-center">
+          <LoadingMark size="lg" label="Opening Writer's Mind Palace..." />
+        </div>
+      ) : !hasEnteredApp ? (
+        <LandingView
+          onSignIn={handleSignIn}
+          onContinueOffline={handleContinueOffline}
+          signingIn={signingIn}
+          authError={authError}
+        />
+      ) : (
+        <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
+          <div className="no-print flex min-h-screen">
+            {/* Persistent 240px Desktop Sidebar (Hidden in Writing Studio Focus Mode) */}
+            {!focusMode && (
+              <AppSidebar
+                activeBook={activeBook}
+                activeTab={activeTab}
+                libraryFilter={libraryFilter}
+                collapsed={prefs.sidebarCollapsed}
+                mobileOpen={mobileNavOpen}
+                backupStatusLabel={backupStatusLabel}
+                isDriveConnected={isDriveConnected}
+                isSignedIn={Boolean(user)}
+                onToggleCollapsed={() => updatePrefs({ sidebarCollapsed: !prefs.sidebarCollapsed })}
+                onCloseMobile={() => setMobileNavOpen(false)}
+                onSelectLibraryFilter={setLibraryFilter}
+                onSelectTab={handleSelectTab}
+                onBackToLibrary={handleBackToLibrary}
+                onOpenCommandPalette={() => setShowCommandPalette(true)}
+                onOpenDriveModal={() => setShowDriveModal(true)}
+                onOpenSettings={() => setShowSettings(true)}
+                onExitSession={() => void handleExitSession()}
+              />
+            )}
 
-          {activeBook ? (
-            <nav className="hidden md:flex items-center gap-7 text-sm">
-              {WORKSPACE_TABS.map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`py-1 border-b transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'text-[#181715] font-medium border-[#181715]'
-                        : 'text-[#64625D] border-transparent hover:text-[#181715]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </nav>
-          ) : (
-            <nav className="hidden md:flex items-center gap-7 text-sm text-[#64625D]">
-              {offlineMode && isOnline && (
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  disabled={signingIn}
-                  className="hover:text-[#181715] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {signingIn ? 'Signing in...' : 'Sign in to sync'}
-                </button>
+            {/* Main Content Shell */}
+            <div className="flex-1 flex flex-col min-w-0">
+              {/* Quiet 64px Top Header (Hidden in Focus Mode) */}
+              {!focusMode && (
+                <header className="h-16 px-5 md:px-8 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/95 sticky top-0 z-30 flex items-center justify-between gap-4 shrink-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileNavOpen(true)}
+                      aria-label="Open navigation"
+                      className="md:hidden p-2 rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] cursor-pointer shrink-0"
+                    >
+                      <Menu className="w-4 h-4" />
+                    </button>
+                    {activeBook ? (
+                      <div className="flex items-center gap-2 text-xs min-w-0">
+                        <button
+                          type="button"
+                          onClick={handleBackToLibrary}
+                          className="text-[var(--text-muted)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Library
+                        </button>
+                        <span aria-hidden="true" className="text-[var(--text-muted)]">/</span>
+                        <span className="text-[var(--text-primary)] truncate max-w-[200px] sm:max-w-[300px]">
+                          {activeBook.title}
+                        </span>
+                        <span aria-hidden="true" className="hidden sm:inline text-[var(--text-muted)]">/</span>
+                        <span className="hidden sm:inline text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+                          {TAB_LABELS[activeTab]}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-[var(--text-secondary)] whitespace-nowrap">
+                        {libraryFilter === 'all' ? 'All Books' : libraryFilter === 'recent' ? 'Recent' : 'Archived'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowCommandPalette(true)}
+                      aria-label="Quick search"
+                      className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] transition-colors cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>Ctrl K</span>
+                    </button>
+
+                    {!activeBook ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowNewModal(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[8px] text-xs font-medium bg-[var(--accent-primary)] text-[var(--accent-ink)] hover:bg-[var(--accent-secondary)] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        New Book
+                      </button>
+                    ) : null}
+                  </div>
+                </header>
               )}
-              <button
-                type="button"
-                onClick={handleExitSession}
-                className="inline-flex items-center gap-1.5 hover:text-[#181715] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                {user ? 'Sign out' : 'Exit offline'}
-              </button>
-            </nav>
-          )}
 
-          {activeBook ? (
-            <button
-              type="button"
-              onClick={() => setShowExportModal(true)}
-              disabled={!bundle}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#181715] hover:bg-[#2F2D29] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowNewModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#181715] hover:bg-[#2F2D29] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New book
-            </button>
-          )}
-        </header>
+              {/* Quiet Drive Reconnect Notice */}
+              {!focusMode && ((user && !driveToken && isOnline) || backupError) && !activeBook && (
+                <div className="bg-[var(--bg-secondary)]/70 border-b border-[var(--border-subtle)] px-6 md:px-8 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
+                  <span className={backupError ? 'text-[var(--error)]' : ''}>
+                    {backupError ||
+                      'Your books are saved locally. Reconnect Google Drive to resume automatic backups.'}
+                  </span>
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => void handleSignIn()}
+                      disabled={signingIn}
+                      className="text-[var(--accent-secondary)] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      Reconnect Drive
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDriveModal(true)}
+                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      Backups
+                    </button>
+                  </div>
+                </div>
+              )}
 
-        {/* Quiet offline / local-sync notice when relevant */}
-        {(sessionNote || (user && pendingLocalCount > 0 && isOnline)) && !activeBook && (
-          <div className="bg-white border-b border-[#E6E4DF] px-6 md:px-10 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#64625D]">
-            <span>
-              {sessionNote ||
-                `${pendingLocalCount} offline ${pendingLocalCount === 1 ? 'book is' : 'books are'} saved locally on this device.`}
-            </span>
-            {user && pendingLocalCount > 0 && isOnline && (
-              <button
-                type="button"
-                onClick={handleSyncLocalBooks}
-                disabled={syncingLocal}
-                className="inline-flex items-center gap-1.5 text-[#1E3A8A] hover:underline font-medium cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 ${syncingLocal ? 'animate-spin' : ''}`} />
-                {syncingLocal ? 'Syncing...' : 'Upload to account'}
-              </button>
+              {/* Active View */}
+              <div className="flex-1 flex flex-col">
+                {!activeBook ? (
+                  <LibraryView
+                    books={books}
+                    loading={loadingBooks}
+                    filterMode={libraryFilter}
+                    onOpenBook={(book) => void handleOpenBook(book)}
+                    onCreateBook={handleCreateBook}
+                    onToggleArchive={handleToggleArchive}
+                    onDeleteBook={handleDeleteBook}
+                    onSeedSample={handleSeedSample}
+                    showNewModal={showNewModal}
+                    setShowNewModal={setShowNewModal}
+                  />
+                ) : loadingBundle || !bundle ? (
+                  <div className="flex-1 flex items-center justify-center py-24">
+                    <LoadingMark size="md" label="Opening book..." />
+                  </div>
+                ) : activeTab === 'overview' ? (
+                  <BookOverviewView
+                    bundle={bundle}
+                    onUpdateBook={handleUpdateBook}
+                    onNavigateTab={handleSelectTab}
+                    onContinueWriting={handleJumpToScene}
+                  />
+                ) : activeTab === 'world' ? (
+                  <WorldView
+                    entries={bundle.world}
+                    references={bundle.references}
+                    onCreate={handleCreateWorld}
+                    onUpdate={handleUpdateWorld}
+                    onDelete={handleDeleteWorld}
+                    onAddReference={handleAddReference}
+                    onDeleteReference={handleDeleteReference}
+                  />
+                ) : activeTab === 'characters' ? (
+                  <CharactersView
+                    characters={bundle.characters}
+                    references={bundle.references}
+                    onCreate={handleCreateCharacter}
+                    onUpdate={handleUpdateCharacter}
+                    onDelete={handleDeleteCharacter}
+                    onAddReference={handleAddReference}
+                    onDeleteReference={handleDeleteReference}
+                  />
+                ) : activeTab === 'plot' ? (
+                  <PlotView
+                    beats={bundle.plot}
+                    scenes={bundle.scenes}
+                    characters={bundle.characters}
+                    world={bundle.world}
+                    references={bundle.references}
+                    onCreate={handleCreatePlot}
+                    onUpdate={handleUpdatePlot}
+                    onReorder={handleReorderPlot}
+                    onDelete={handleDeletePlot}
+                    onJumpToScene={handleJumpToScene}
+                    onAddReference={handleAddReference}
+                    onDeleteReference={handleDeleteReference}
+                  />
+                ) : activeTab === 'scenes' ? (
+                  <ScenesView
+                    scenes={bundle.scenes}
+                    characters={bundle.characters}
+                    references={bundle.references}
+                    prefs={prefs}
+                    focusMode={focusMode}
+                    initialSceneId={pendingSceneId}
+                    onToggleFocusMode={() => setFocusMode((f) => !f)}
+                    onUpdatePrefs={updatePrefs}
+                    onCreate={handleCreateScene}
+                    onUpdate={handleUpdateScene}
+                    onDelete={handleDeleteScene}
+                    onAddReference={handleAddReference}
+                    onDeleteReference={handleDeleteReference}
+                  />
+                ) : activeTab === 'references' ? (
+                  <ReferencesView
+                    references={bundle.references}
+                    onAddReference={handleAddReference}
+                    onDeleteReference={handleDeleteReference}
+                  />
+                ) : (
+                  <ExportModal bundle={bundle} inline />
+                )}
+              </div>
+            </div>
+
+            {showCommandPalette && (
+              <CommandPalette
+                books={books}
+                activeBundle={bundle}
+                theme={prefs.theme}
+                onClose={() => setShowCommandPalette(false)}
+                onOpenBook={(book) => void handleOpenBook(book)}
+                onNewBook={() => {
+                  handleBackToLibrary();
+                  setShowNewModal(true);
+                }}
+                onNavigateTab={handleSelectTab}
+                onOpenSettings={() => setShowSettings(true)}
+                onToggleTheme={handleToggleTheme}
+              />
+            )}
+
+            {showSettings && (
+              <SettingsModal
+                prefs={prefs}
+                user={user}
+                isDriveConnected={isDriveConnected}
+                isOnline={isOnline}
+                autoBackup={autoBackup}
+                lastBackupAt={lastBackupAt}
+                bookCount={books.length}
+                onUpdatePrefs={updatePrefs}
+                onToggleAutoBackup={handleToggleAutoBackup}
+                onOpenDriveModal={() => setShowDriveModal(true)}
+                onReconnectDrive={handleSignIn}
+                onClose={() => setShowSettings(false)}
+              />
+            )}
+
+            {showDriveModal && (
+              <DriveBackupModal
+                user={user}
+                accessToken={driveToken}
+                isOnline={isOnline}
+                localBookIds={localBookIds}
+                autoBackup={autoBackup}
+                lastBackupAt={lastBackupAt}
+                backingUp={backingUp}
+                onToggleAutoBackup={handleToggleAutoBackup}
+                onReconnectDrive={handleSignIn}
+                onBackupAll={handleBackupAllNow}
+                onRestoreBundle={handleRestoreBundle}
+                onAuthExpired={handleAuthExpired}
+                onClose={() => setShowDriveModal(false)}
+              />
             )}
           </div>
-        )}
 
-        {/* Sub-bar inside Book Workspace (Breadcrumb + Mobile Tabs) */}
-        {activeBook && (
-          <div className="border-b border-[#E6E4DF] bg-white px-6 md:px-10 py-2.5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-xs min-w-0">
-              <button
-                type="button"
-                onClick={handleBackToLibrary}
-                className="inline-flex items-center gap-1 text-[#64625D] hover:text-[#181715] whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Library
-              </button>
-              <span aria-hidden="true" className="text-[#C8C4BA]">/</span>
-              <span className="font-serif text-sm text-[#181715] truncate">{activeBook.title}</span>
-              {sessionNote && (
-                <>
-                  <span aria-hidden="true" className="hidden sm:inline text-[#C8C4BA]">·</span>
-                  <span className="hidden sm:inline text-[#8C8982] whitespace-nowrap shrink-0">{sessionNote}</span>
-                </>
-              )}
-            </div>
-
-            <div className="flex md:hidden items-center gap-1 overflow-x-auto">
-              {WORKSPACE_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTab === tab.id ? 'bg-[#181715] text-white' : 'text-[#64625D]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleExitSession}
-              className="hidden md:inline-flex items-center gap-1 text-xs text-[#8C8982] hover:text-[#181715] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-3 h-3" />
-              {user ? 'Sign out' : 'Exit offline'}
-            </button>
-          </div>
-        )}
-
-        {/* Active View */}
-        <div className="flex-1">
-          {!activeBook ? (
-            <LibraryView
-              books={books}
-              loading={loadingBooks}
-              onOpenBook={handleOpenBook}
-              onCreateBook={handleCreateBook}
-              onDeleteBook={handleDeleteBook}
-              onSeedSample={handleSeedSample}
-              showNewModal={showNewModal}
-              setShowNewModal={setShowNewModal}
-            />
-          ) : loadingBundle || !bundle ? (
-            <div className="max-w-5xl mx-auto px-6 md:px-10 py-16">
-              <p className="text-sm text-[#8C8982]">Opening book notes...</p>
-            </div>
-          ) : activeTab === 'overview' ? (
-            <BookOverviewView
-              bundle={bundle}
-              onUpdateBook={handleUpdateBook}
-              onNavigateTab={setActiveTab}
-              onAddReference={handleAddReference}
-              onDeleteReference={handleDeleteReference}
-            />
-          ) : activeTab === 'world' ? (
-            <WorldView
-              entries={bundle.world}
-              references={bundle.references}
-              onCreate={handleCreateWorld}
-              onUpdate={handleUpdateWorld}
-              onDelete={handleDeleteWorld}
-              onAddReference={handleAddReference}
-              onDeleteReference={handleDeleteReference}
-            />
-          ) : activeTab === 'characters' ? (
-            <CharactersView
-              characters={bundle.characters}
-              references={bundle.references}
-              onCreate={handleCreateCharacter}
-              onUpdate={handleUpdateCharacter}
-              onDelete={handleDeleteCharacter}
-              onAddReference={handleAddReference}
-              onDeleteReference={handleDeleteReference}
-            />
-          ) : activeTab === 'plot' ? (
-            <PlotView
-              beats={bundle.plot}
-              references={bundle.references}
-              onCreate={handleCreatePlot}
-              onUpdate={handleUpdatePlot}
-              onDelete={handleDeletePlot}
-              onAddReference={handleAddReference}
-              onDeleteReference={handleDeleteReference}
-            />
-          ) : (
-            <ScenesView
-              scenes={bundle.scenes}
-              characters={bundle.characters}
-              references={bundle.references}
-              onCreate={handleCreateScene}
-              onUpdate={handleUpdateScene}
-              onDelete={handleDeleteScene}
-              onAddReference={handleAddReference}
-              onDeleteReference={handleDeleteReference}
-            />
-          )}
+          {/* Print-only Full Book Layout */}
+          {bundle && <PrintDocument bundle={bundle} />}
         </div>
-
-        {showExportModal && bundle && (
-          <ExportModal bundle={bundle} onClose={() => setShowExportModal(false)} />
-        )}
-      </div>
-
-      {/* Print-only Full Book Layout */}
-      {bundle && <PrintDocument bundle={bundle} />}
-    </div>
+      )}
+    </>
   );
 }
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <FolioApp />
+      <MindPalaceApp />
     </ErrorBoundary>
   );
 }

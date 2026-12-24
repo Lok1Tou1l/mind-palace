@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="Animated arch, book, and quill logo">
+  <style>
+    .star-top,
+    .star-inner,
+    .quill,
+    .arch-band {
+      transform-box: view-box;
+    }
+
+    .star-top {
+      transform-origin: 100px 25px;
+      animation: twinkle 3.2s ease-in-out infinite;
+    }
+
+    .star-inner {
+      transform-origin: 100px 82px;
+      animation: twinkle 3.2s ease-in-out -1.6s infinite;
+    }
+
+    .quill {
+      transform-origin: 120px 134px;
+      animation: quill-sway 4s ease-in-out infinite;
+    }
+
+    .arch-outer {
+      animation: arch-pulse 3.6s ease-in-out 0s infinite;
+    }
+
+    .arch-middle {
+      animation: arch-pulse 3.6s ease-in-out 0.35s infinite;
+    }
+
+    .arch-inner {
+      animation: arch-pulse 3.6s ease-in-out 0.7s infinite;
+    }
+
+    @keyframes twinkle {
+      0%, 100% {
+        transform: scale(0.9) rotate(0deg);
+        opacity: 0.8;
+      }
+      50% {
+        transform: scale(1.12) rotate(6deg);
+        opacity: 1;
+      }
+    }
+
+    @keyframes quill-sway {
+      0%, 100% {
+        transform: rotate(0deg);
+      }
+      35% {
+        transform: rotate(-3deg);
+      }
+      70% {
+        transform: rotate(2deg);
+      }
+    }
+
+    @keyframes arch-pulse {
+      0%, 100% {
+        opacity: 1;
+      }
+      50% {
+        opacity: 0.72;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .star-top,
+      .star-inner,
+      .quill,
+      .arch-outer,
+      .arch-middle,
+      .arch-inner {
+        animation: none;
+      }
+    }
+  </style>
+
+  <!-- Top Star -->
+  <path
+    class="star-top"
+    fill="#F1D69E"
+    d="M 100 13 Q 102 23 112 25 Q 102 27 100 37 Q 98 27 88 25 Q 98 23 100 13 Z"
+  />
+
+  <!-- Concentric Arches -->
+  <g fill="none" stroke="#8257E5" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    <path
+      class="arch-band arch-outer"
+      d="M 56 115 L 56 84 C 56 62, 74 48, 100 38 C 126 48, 144 62, 144 84 L 144 118"
+    />
+    <path
+      class="arch-band arch-middle"
+      d="M 65 115 L 65 85 C 65 67, 80 55, 100 47 C 120 55, 135 67, 135 85 L 135 120"
+    />
+    <!-- Bottom-left connector between outer and middle arch -->
+    <path class="arch-band arch-outer" d="M 56 115 L 65 115" />
+    <path
+      class="arch-band arch-inner"
+      d="M 74 116 L 74 86 C 74 72, 86 62, 100 56 C 114 62, 126 72, 126 86 L 126 122"
+    />
+  </g>
+
+  <!-- Inner Star -->
+  <path
+    class="star-inner"
+    fill="#F1D69E"
+    d="M 100 72 Q 101.5 80.5 110 82 Q 101.5 83.5 100 92 Q 98.5 83.5 90 82 Q 98.5 80.5 100 72 Z"
+  />
+
+  <!-- Book Pages -->
+  <path
+    fill="#F0E1C4"
+    d="M 33 126 Q 66 114 100 139 Q 134 114 167 126 L 167 132 Q 134 125 100 148 Q 66 125 33 132 Z"
+  />
+
+  <!-- Book Covers -->
+  <path
+    fill="#8257E5"
+    d="M 32 128 Q 66 122 100 147 L 100 156 Q 66 135 32 139 Z
+       M 168 128 Q 134 122 100 147 L 100 156 Q 134 135 168 139 Z"
+  />
+
+  <!-- Cover Trim & Center Spine Line -->
+  <g fill="none" stroke="#F0E1C4" stroke-width="1.5" stroke-linecap="round">
+    <path d="M 36 133 Q 66 128 97 151" />
+    <path d="M 164 133 Q 134 128 103 151" />
+    <path d="M 100 147 L 100 157" />
+  </g>
+
+  <!-- Quill Feather -->
+  <g class="quill">
+    <!-- Feather Vane -->
+    <path
+      fill="#F0E1C4"
+      d="M 120 134
+         Q 135 95 166 63
+         Q 169 72 157 86
+         L 171 77
+         Q 166 91 151 104
+         L 164 98
+         Q 155 121 120 134 Z"
+    />
+    <!-- Feather Shaft -->
+    <path
+      fill="none"
+      stroke="#8257E5"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      d="M 120 134 Q 140 97 166 63"
+    />
+  </g>
+</svg>
