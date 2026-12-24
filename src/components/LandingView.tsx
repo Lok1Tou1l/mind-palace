@@ -1,4 +1,5 @@
 import { ArrowRight } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 import { SmartImage } from './SmartImage';
 
 interface LandingViewProps {
@@ -17,8 +18,9 @@ export function LandingView({ onSignIn, onContinueOffline, signingIn, authError 
       <header className="h-16 px-6 md:px-10 border-b border-[#E6E4DF] bg-[#FAFAF9]/95 sticky top-0 z-30 flex items-center justify-between gap-8">
         <a
           href="#top"
-          className="font-serif text-xl font-medium tracking-tight text-[#181715] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 font-serif text-xl font-medium tracking-tight text-[#181715] whitespace-nowrap shrink-0"
         >
+          <BrandMark size="md" />
           Writer's Mind Palace
         </a>
         <nav className="hidden md:flex items-center gap-8 text-sm text-[#64625D]">
@@ -121,7 +123,10 @@ export function LandingView({ onSignIn, onContinueOffline, signingIn, authError 
       </main>
 
       <footer className="px-6 md:px-10 py-6 border-t border-[#E6E4DF] text-xs text-[#8C8982] flex items-center justify-between gap-4">
-        <span className="font-serif text-[#181715]">Writer's Mind Palace</span>
+        <span className="inline-flex items-center gap-2 font-serif text-[#181715]">
+          <BrandMark size="sm" />
+          Writer's Mind Palace
+        </span>
         <span>Minimalist book architecture &amp; notes</span>
       </footer>
     </div>

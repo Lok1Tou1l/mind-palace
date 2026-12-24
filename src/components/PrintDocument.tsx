@@ -1,3 +1,4 @@
+import { BrandMark } from './BrandMark';
 import { SmartImage } from './SmartImage';
 import { type BookBundle } from '../types/models';
 
@@ -9,7 +10,10 @@ export function PrintDocument({ bundle }: { bundle: BookBundle }) {
   return (
     <div className="hidden print-only p-10 text-[#111] bg-white font-sans">
       <div className="mb-12 border-b border-[#ccc] pb-8">
-        <p className="text-xs text-[#666] mb-3">Writer's Mind Palace · Book Notes</p>
+        <p className="inline-flex items-center gap-2 text-xs text-[#666] mb-3">
+          <BrandMark size="sm" />
+          Writer's Mind Palace · Book Notes
+        </p>
         <h1 className="font-serif text-4xl font-bold mb-2">{book.title}</h1>
         {book.subtitle && <p className="font-serif italic text-lg text-[#555] mb-3">{book.subtitle}</p>}
         <p className="text-xs text-[#666] mb-6">

@@ -52,6 +52,7 @@ import {
   type WorkspaceTab,
 } from './types/models';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { BrandMark } from './components/BrandMark';
 import { LandingView } from './components/LandingView';
 import { LibraryView } from './components/LibraryView';
 import { BookOverviewView } from './components/BookOverviewView';
@@ -409,7 +410,8 @@ function FolioApp() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#FAFAF9] flex items-center justify-center">
+      <div className="min-h-screen bg-[#FAFAF9] flex flex-col items-center justify-center gap-3">
+        <BrandMark size="lg" />
         <p className="font-serif text-xl text-[#8C8982]">Writer's Mind Palace</p>
       </div>
     );
@@ -440,8 +442,9 @@ function FolioApp() {
           <button
             type="button"
             onClick={handleBackToLibrary}
-            className="font-serif text-xl font-medium tracking-tight text-[#181715] whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2.5 font-serif text-xl font-medium tracking-tight text-[#181715] whitespace-nowrap shrink-0 cursor-pointer"
           >
+            <BrandMark size="md" />
             Writer's Mind Palace
           </button>
 
