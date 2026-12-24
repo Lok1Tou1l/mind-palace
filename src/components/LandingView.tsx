@@ -3,9 +3,12 @@ import { SmartImage } from './SmartImage';
 
 interface LandingViewProps {
   onSignIn: () => void;
+  onSignInRedirect?: () => void;
   onContinueOffline: () => void;
   signingIn: boolean;
   authError: string;
+  popupBlocked?: boolean;
+  isEmbedded?: boolean;
 }
 
 const HERO_IMAGE = '/src/assets/images/hero_writer_desk_1797950793958.jpg';
@@ -33,7 +36,15 @@ function GoogleLogo() {
   );
 }
 
-export function LandingView({ onSignIn, onContinueOffline, signingIn, authError }: LandingViewProps) {
+export function LandingView({
+  onSignIn,
+  onSignInRedirect,
+  onContinueOffline,
+  signingIn,
+  authError,
+  popupBlocked = false,
+  isEmbedded = false,
+}: LandingViewProps) {
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
       {/* Top Bar Contract: 3 zones, gap-8 */}
@@ -105,7 +116,42 @@ export function LandingView({ onSignIn, onContinueOffline, signingIn, authError 
               </p>
 
               {authError && (
-                <p className="mt-4 text-xs text-[var(--error)] max-w-md leading-relaxed">{authError}</p>
+                <div className="mt-5 max-w-lg rounded-[10px] border border-[var(--error)]/40 bg-[var(--error-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--text-primary)]">
+                  <p className="text-[var(--error)] font-medium">{authError}</p>
+                  {popupBlocked && (
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      {isEmbedded ? (
+                        <a
+                          href={typeof window !== 'undefined' ? window.location.href : '#'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center px-3 py-1.5 rounded-[6px] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-colors"
+                        >
+                          Open app in new tab
+                        </a>
+                      ) : (
+                        onSignInRedirect && (
+                          <button
+                            type="button"
+                            onClick={onSignInRedirect}
+                            disabled={signingIn}
+                            className="inline-flex items-center px-3 py-1.5 rounded-[6px] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            Use redirect sign-in instead
+                          </button>
+                        )
+                      )}
+                      <button
+                        type="button"
+                        onClick={onSignIn}
+                        disabled={signingIn}
+                        className="text-xs text-[var(--accent-secondary)] hover:underline cursor-pointer"
+                      >
+                        Try pop-up again
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 

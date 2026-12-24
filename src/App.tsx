@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Menu, Plus, Search } from 'lucide-react';
-import { clearAccessToken, googleSignIn, googleSignOut, initGoogleAuth } from './lib/firebase';
+import {
+  type AppUser,
+  clearAccessToken,
+  googleSignIn,
+  googleSignInRedirect,
+  googleSignOut,
+  initGoogleAuth,
+  isEmbeddedFrame,
+} from './lib/firebase';
 import {
   createBook,
   createCharacter,
@@ -36,9 +43,16 @@ import {
   resetDriveCache,
   setAutoBackupEnabled,
 } from './lib/driveBackup';
+import {
+  backupBookToFolder,
+  clearBackupFolder,
+  getBackupFolder,
+  getLastFolderBackupTime,
+  pickBackupFolder,
+} from './lib/folderBackup';
 import { isOfflineModePreferred, setOfflineModePreferred } from './lib/offlineStore';
 import { applyThemeToDocument, loadPreferences, savePreferences, type UserPreferences } from './lib/preferences';
-import { setWindowTitle } from './lib/platform';
+import { isTauri, setWindowTitle } from './lib/platform';
 import {
   type Book,
   type BookBundle,
@@ -94,7 +108,7 @@ function MindPalaceApp() {
   });
 
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [driveToken, setDriveToken] = useState<string | null>(null);
   const [offlineMode, setOfflineMode] = useState<boolean>(() => isOfflineModePreferred());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -102,6 +116,8 @@ function MindPalaceApp() {
   );
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const isEmbedded = useMemo(() => isEmbeddedFrame(), []);
 
   const [books, setBooks] = useState<Book[]>([]);
   const [loadingBooks, setLoadingBooks] = useState(false);
@@ -125,6 +141,10 @@ function MindPalaceApp() {
   const [backupError, setBackupError] = useState('');
   const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => getLastDriveBackupTime());
 
+  const isDesktop = useMemo(() => isTauri(), []);
+  const [backupFolder, setBackupFolder] = useState<string | null>(null);
+  const [lastFolderBackupAt, setLastFolderBackupAt] = useState<number | null>(() => getLastFolderBackupTime());
+
   const [showIntro, setShowIntro] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('wmp_intro_shown') !== '1';
@@ -136,10 +156,12 @@ function MindPalaceApp() {
   const pendingBookIdsRef = useRef<Set<string>>(new Set());
   const backupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const driveTokenRef = useRef<string | null>(null);
+  const backupFolderRef = useRef<string | null>(null);
   const autoBackupRef = useRef<boolean>(autoBackup);
   const isOnlineRef = useRef<boolean>(isOnline);
 
   driveTokenRef.current = driveToken;
+  backupFolderRef.current = backupFolder;
   autoBackupRef.current = autoBackup;
   isOnlineRef.current = isOnline;
 
@@ -191,18 +213,59 @@ function MindPalaceApp() {
     };
   }, []);
 
+  const handleAuthFailure = useCallback((err: unknown) => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
+
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return;
+    }
+
+    if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+      setPopupBlocked(true);
+      setAuthError(
+        isEmbedded
+          ? 'Your browser blocked the Google sign-in pop-up inside this preview window. Open the app in a new tab or allow pop-ups and try again, or click "Work offline" to write locally.'
+          : 'Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site and try again, or use redirect sign-in below.'
+      );
+      return;
+    }
+
+    setPopupBlocked(false);
+    if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      setAuthError(
+        `This domain (${host}) is not authorized in Google Sign-In yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, or click "Work offline" to write locally right away.`
+      );
+      return;
+    }
+
+    setAuthError(msg);
+  }, [isEmbedded]);
+
   useEffect(() => {
-    const unsub = initGoogleAuth((nextUser, token) => {
-      setUser(nextUser);
-      setDriveToken(token);
-      if (nextUser) {
-        setOfflineMode(false);
-        setOfflineModePreferred(false);
-      }
-      setAuthReady(true);
-    });
+    const unsub = initGoogleAuth(
+      (nextUser, token) => {
+        setUser(nextUser);
+        setDriveToken(token);
+        if (nextUser) {
+          setOfflineMode(false);
+          setOfflineModePreferred(false);
+        }
+        setAuthReady(true);
+      },
+      handleAuthFailure
+    );
     return unsub;
-  }, []);
+  }, [handleAuthFailure]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    void getBackupFolder()
+      .then((folder) => setBackupFolder(folder))
+      .catch(() => setBackupFolder(null));
+  }, [isDesktop]);
 
   const handleAuthExpired = useCallback(() => {
     clearAccessToken();
@@ -239,7 +302,10 @@ function MindPalaceApp() {
 
   const flushPendingBackups = useCallback(async () => {
     const token = driveTokenRef.current;
-    if (!token || !isOnlineRef.current || pendingBookIdsRef.current.size === 0) return;
+    const folder = backupFolderRef.current;
+    const canDrive = Boolean(token && isOnlineRef.current);
+    const canFolder = Boolean(folder);
+    if ((!canDrive && !canFolder) || pendingBookIdsRef.current.size === 0) return;
 
     const ids = Array.from(pendingBookIdsRef.current);
     pendingBookIdsRef.current.clear();
@@ -252,9 +318,15 @@ function MindPalaceApp() {
         const target = currentBooks.find((b) => b.id === bookId);
         if (!target) continue;
         const fullBundle = await loadBookBundle(target);
-        await backupBookToDrive(token, fullBundle);
+        if (canFolder) {
+          await backupBookToFolder(fullBundle);
+          setLastFolderBackupAt(Date.now());
+        }
+        if (canDrive && token) {
+          await backupBookToDrive(token, fullBundle);
+          setLastBackupAt(Date.now());
+        }
       }
-      setLastBackupAt(Date.now());
     } catch (err) {
       ids.forEach((id) => pendingBookIdsRef.current.add(id));
       if (err instanceof DriveAuthError) {
@@ -270,7 +342,9 @@ function MindPalaceApp() {
   const scheduleAutoBackup = useCallback(
     (bookId: string) => {
       pendingBookIdsRef.current.add(bookId);
-      if (!driveTokenRef.current || !autoBackupRef.current || !isOnlineRef.current) return;
+      const canDrive = Boolean(driveTokenRef.current && isOnlineRef.current);
+      const canFolder = Boolean(backupFolderRef.current);
+      if ((!canDrive && !canFolder) || !autoBackupRef.current) return;
 
       if (backupTimerRef.current) clearTimeout(backupTimerRef.current);
       backupTimerRef.current = setTimeout(() => {
@@ -281,10 +355,12 @@ function MindPalaceApp() {
   );
 
   useEffect(() => {
-    if (driveToken && autoBackup && isOnline && pendingBookIdsRef.current.size > 0) {
+    const canDrive = Boolean(driveToken && isOnline);
+    const canFolder = Boolean(backupFolder);
+    if ((canDrive || canFolder) && autoBackup && pendingBookIdsRef.current.size > 0) {
       void flushPendingBackups();
     }
-  }, [driveToken, autoBackup, isOnline, flushPendingBackups]);
+  }, [driveToken, backupFolder, autoBackup, isOnline, flushPendingBackups]);
 
   useEffect(() => {
     return () => {
@@ -316,9 +392,51 @@ function MindPalaceApp() {
     }
   }, [handleAuthExpired]);
 
+  const handleBackupAllToFolder = useCallback(async () => {
+    if (!backupFolderRef.current) return;
+    setBackingUp(true);
+    setBackupError('');
+    try {
+      const allBundles = await listAllBookBundles();
+      for (const b of allBundles) {
+        await backupBookToFolder(b);
+      }
+      pendingBookIdsRef.current.clear();
+      setLastFolderBackupAt(Date.now());
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Backup folder sync failed.');
+      throw err;
+    } finally {
+      setBackingUp(false);
+    }
+  }, []);
+
+  const handlePickBackupFolder = useCallback(async () => {
+    try {
+      const picked = await pickBackupFolder();
+      if (picked) {
+        setBackupFolder(picked);
+        setBackupError('');
+      }
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Could not select backup folder.');
+    }
+  }, []);
+
+  const handleClearBackupFolder = useCallback(async () => {
+    try {
+      await clearBackupFolder();
+      setBackupFolder(null);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Could not disconnect backup folder.');
+    }
+  }, []);
+
   const handleSignIn = async () => {
+    if (signingIn) return;
     setSigningIn(true);
     setAuthError('');
+    setPopupBlocked(false);
     setBackupError('');
     try {
       const result = await googleSignIn();
@@ -328,18 +446,22 @@ function MindPalaceApp() {
       setOfflineModePreferred(false);
       await refreshBooks(result.user.uid);
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        setAuthError(
-          `This domain (${host}) is not authorized in Google Sign-In yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, or click "Work offline" to write locally right away.`
-        );
-      } else if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
-      }
+      handleAuthFailure(err);
     } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignInRedirect = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError('');
+    setPopupBlocked(false);
+    setBackupError('');
+    try {
+      await googleSignInRedirect();
+    } catch (err) {
+      handleAuthFailure(err);
       setSigningIn(false);
     }
   };
@@ -639,9 +761,17 @@ function MindPalaceApp() {
     handleSelectTab('scenes');
   };
 
-  const isDriveConnected = Boolean(driveToken && isOnline);
+  const isDriveConnected = Boolean(driveToken && isOnline) || Boolean(isDesktop && backupFolder);
   const backupStatusLabel = backingUp
     ? 'Backing up...'
+    : isDesktop && backupFolder
+    ? !autoBackup
+      ? 'Folder ready'
+      : lastFolderBackupAt
+      ? `Synced ${formatRelativeDate(lastFolderBackupAt)}`
+      : 'Folder synced'
+    : isDesktop
+    ? 'Choose backup folder'
     : !isOnline
     ? 'Saved locally'
     : !driveToken
@@ -665,9 +795,12 @@ function MindPalaceApp() {
       ) : !hasEnteredApp ? (
         <LandingView
           onSignIn={handleSignIn}
+          onSignInRedirect={handleSignInRedirect}
           onContinueOffline={handleContinueOffline}
           signingIn={signingIn}
           authError={authError}
+          popupBlocked={popupBlocked}
+          isEmbedded={isEmbedded}
         />
       ) : (
         <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
@@ -905,6 +1038,14 @@ function MindPalaceApp() {
                 onToggleAutoBackup={handleToggleAutoBackup}
                 onOpenDriveModal={() => setShowDriveModal(true)}
                 onReconnectDrive={handleSignIn}
+                onSignInRedirect={handleSignInRedirect}
+                authError={authError}
+                popupBlocked={popupBlocked}
+                isEmbedded={isEmbedded}
+                isDesktop={isDesktop}
+                backupFolder={backupFolder}
+                lastFolderBackupAt={lastFolderBackupAt}
+                onPickBackupFolder={handlePickBackupFolder}
                 onClose={() => setShowSettings(false)}
               />
             )}
@@ -920,9 +1061,19 @@ function MindPalaceApp() {
                 backingUp={backingUp}
                 onToggleAutoBackup={handleToggleAutoBackup}
                 onReconnectDrive={handleSignIn}
+                onSignInRedirect={handleSignInRedirect}
                 onBackupAll={handleBackupAllNow}
                 onRestoreBundle={handleRestoreBundle}
                 onAuthExpired={handleAuthExpired}
+                authError={authError}
+                popupBlocked={popupBlocked}
+                isEmbedded={isEmbedded}
+                isDesktop={isDesktop}
+                backupFolder={backupFolder}
+                lastFolderBackupAt={lastFolderBackupAt}
+                onPickBackupFolder={handlePickBackupFolder}
+                onClearBackupFolder={handleClearBackupFolder}
+                onBackupAllToFolder={handleBackupAllToFolder}
                 onClose={() => setShowDriveModal(false)}
               />
             )}

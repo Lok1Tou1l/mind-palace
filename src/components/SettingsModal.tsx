@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import type { User } from 'firebase/auth';
-import { Cloud, CloudOff, Download, HardDrive, Info, Moon, Palette, Sun, Type, X } from 'lucide-react';
+import { Cloud, CloudOff, Download, FolderSync, HardDrive, Info, Moon, Palette, Sun, Type, X } from 'lucide-react';
+import type { AppUser } from '../lib/firebase';
 import { listAllBookBundles } from '../lib/dataService';
+import { getShortFolderName } from '../lib/folderBackup';
 import type { EditorAlignChoice, EditorFontChoice, UserPreferences } from '../lib/preferences';
 import { formatRelativeDate } from '../types/models';
 
@@ -9,7 +10,7 @@ type SettingsSection = 'appearance' | 'writing' | 'storage' | 'sync' | 'applicat
 
 interface SettingsModalProps {
   prefs: UserPreferences;
-  user: User | null;
+  user: AppUser | null;
   isDriveConnected: boolean;
   isOnline: boolean;
   autoBackup: boolean;
@@ -19,7 +20,15 @@ interface SettingsModalProps {
   onToggleAutoBackup: (enabled: boolean) => void;
   onOpenDriveModal: () => void;
   onReconnectDrive: () => Promise<void>;
+  onSignInRedirect?: () => Promise<void>;
   onClose: () => void;
+  authError?: string;
+  popupBlocked?: boolean;
+  isEmbedded?: boolean;
+  isDesktop?: boolean;
+  backupFolder?: string | null;
+  lastFolderBackupAt?: number | null;
+  onPickBackupFolder?: () => Promise<void>;
 }
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Palette }[] = [
@@ -42,7 +51,15 @@ export function SettingsModal({
   onToggleAutoBackup,
   onOpenDriveModal,
   onReconnectDrive,
+  onSignInRedirect,
   onClose,
+  authError = '',
+  popupBlocked = false,
+  isEmbedded = false,
+  isDesktop = false,
+  backupFolder = null,
+  lastFolderBackupAt = null,
+  onPickBackupFolder,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>('appearance');
   const [exportNote, setExportNote] = useState('');
@@ -295,27 +312,62 @@ export function SettingsModal({
 
             {section === 'sync' && (
               <div className="space-y-5">
-                <div className="p-4 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-primary)] flex items-start gap-3">
-                  {isDriveConnected && isOnline ? (
-                    <Cloud className="w-4 h-4 text-[var(--success)] mt-0.5 shrink-0" />
-                  ) : (
-                    <CloudOff className="w-4 h-4 text-[var(--text-muted)] mt-0.5 shrink-0" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-[var(--text-primary)] truncate">
-                      {isDriveConnected
-                        ? `Google Drive connected${user?.email ? ` · ${user.email}` : ''}`
-                        : user
-                        ? `Reconnect Google Drive (${user.email ?? 'Signed in'})`
-                        : 'Google Drive not connected'}
-                    </p>
-                    <p className="text-xs text-[var(--text-secondary)] mt-1">
-                      {lastBackupAt
-                        ? `Last Drive backup ${formatRelativeDate(lastBackupAt)}`
-                        : 'Backups save to your "Writer\'s Mind Palace Backups" folder.'}
-                    </p>
+                {isDesktop && (
+                  <div className="p-4 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-primary)] flex items-start gap-3">
+                    <FolderSync
+                      className={`w-4 h-4 mt-0.5 shrink-0 ${
+                        backupFolder ? 'text-[var(--success)]' : 'text-[var(--text-muted)]'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-[var(--text-primary)] truncate">
+                        {backupFolder
+                          ? `Synced folder · ${getShortFolderName(backupFolder)}`
+                          : 'No backup folder chosen yet'}
+                      </p>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
+                        {backupFolder
+                          ? lastFolderBackupAt
+                            ? `Last synced ${formatRelativeDate(lastFolderBackupAt)}`
+                            : 'Ready to auto-save .wmp.json backups with zero API keys.'
+                          : 'Pick your Google Drive for Desktop, OneDrive, Dropbox, or iCloud folder for automatic backups with no sign-in required.'}
+                      </p>
+                      {onPickBackupFolder && (
+                        <button
+                          type="button"
+                          onClick={() => void onPickBackupFolder()}
+                          className="mt-3 px-3.5 py-1.5 rounded-[7px] text-xs font-medium bg-[var(--accent-primary)] text-[var(--accent-ink)] hover:bg-[var(--accent-secondary)] cursor-pointer"
+                        >
+                          {backupFolder ? 'Change backup folder' : 'Choose backup folder'}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {!isDesktop && (
+                  <div className="p-4 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-primary)] flex items-start gap-3">
+                    {isDriveConnected && isOnline ? (
+                      <Cloud className="w-4 h-4 text-[var(--success)] mt-0.5 shrink-0" />
+                    ) : (
+                      <CloudOff className="w-4 h-4 text-[var(--text-muted)] mt-0.5 shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-[var(--text-primary)] truncate">
+                        {isDriveConnected
+                          ? `Google Drive connected${user?.email ? ` · ${user.email}` : ''}`
+                          : user
+                          ? `Reconnect Google Drive (${user.email ?? 'Signed in'})`
+                          : 'Google Drive not connected'}
+                      </p>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1">
+                        {lastBackupAt
+                          ? `Last Drive backup ${formatRelativeDate(lastBackupAt)}`
+                          : 'Backups save to your "Writer\'s Mind Palace Backups" folder.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 <label className="flex items-center justify-between gap-4 py-2 cursor-pointer">
                   <div>
@@ -354,6 +406,36 @@ export function SettingsModal({
                     Manage Drive backups
                   </button>
                 </div>
+
+                {authError && (
+                  <div className="text-xs bg-[var(--error-soft)] border border-[var(--error)]/40 rounded-[8px] px-3.5 py-2.5 leading-relaxed">
+                    <p className="text-[var(--error)] font-medium">{authError}</p>
+                    {popupBlocked && (
+                      <div className="mt-2 flex flex-wrap items-center gap-3">
+                        {isEmbedded ? (
+                          <a
+                            href={typeof window !== 'undefined' ? window.location.href : '#'}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center px-2.5 py-1 rounded-[6px] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-colors"
+                          >
+                            Open app in new tab
+                          </a>
+                        ) : (
+                          onSignInRedirect && (
+                            <button
+                              type="button"
+                              onClick={() => void onSignInRedirect()}
+                              className="inline-flex items-center px-2.5 py-1 rounded-[6px] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer"
+                            >
+                              Use redirect sign-in
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
